@@ -55,11 +55,12 @@ class RamanSolverTests(unittest.TestCase):
     def test_bundled_profile_integrity_and_vpi_attribution(self) -> None:
         data_dir = ROOT / "raman_solver" / "data"
         expected = {
-            "Attenuation1.dat": "9d29e9eff2789df3077d9a7af4c80d3d88aa540c9f5b076dac5d8acce2b35845",
-            "RamanGain(1500).dat": "8175d8a200ba4e429587fc9fe0e0f24e9fb121edae5acbae4c7bf2ffc7be2591",
+            "Attenuation1.dat": "22a789f40f69743994be739c3d0d9ae88ebdc65203f2a04ab681c75be7efe669",
+            "RamanGain(1500).dat": "f0aab7e0074cbb63e7c5920acf6c141c52ea26f4952a0ad17d90fed46fab46ea",
         }
         for name, checksum in expected.items():
-            self.assertEqual(hashlib.sha256((data_dir / name).read_bytes()).hexdigest(), checksum)
+            canonical_bytes = (data_dir / name).read_bytes().replace(b"\r\n", b"\n")
+            self.assertEqual(hashlib.sha256(canonical_bytes).hexdigest(), checksum)
         provenance = (data_dir / "README.md").read_text(encoding="utf-8")
         self.assertIn("VPI parameter file", provenance)
         self.assertIn("not claimed to be independent measurements", provenance)

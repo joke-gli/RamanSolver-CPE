@@ -34,10 +34,14 @@ dB/km to the power attenuation coefficient in 1/m by the implementation.
 
 ## Integrity record
 
-| File | SHA-256 |
-|---|---|
-| `raman_solver/data/Attenuation1.dat` | `9d29e9eff2789df3077d9a7af4c80d3d88aa540c9f5b076dac5d8acce2b35845` |
-| `raman_solver/data/RamanGain(1500).dat` | `8175d8a200ba4e429587fc9fe0e0f24e9fb121edae5acbae4c7bf2ffc7be2591` |
+Git stores the public data tables with LF line endings. The pre-publication
+working copy used Windows CRLF line endings. Both byte-level records are kept
+below; the parsed numeric values are identical.
+
+| File | Public-repository LF SHA-256 | Pre-publication CRLF SHA-256 |
+|---|---|---|
+| `raman_solver/data/Attenuation1.dat` | `22a789f40f69743994be739c3d0d9ae88ebdc65203f2a04ab681c75be7efe669` | `9d29e9eff2789df3077d9a7af4c80d3d88aa540c9f5b076dac5d8acce2b35845` |
+| `raman_solver/data/RamanGain(1500).dat` | `f0aab7e0074cbb63e7c5920acf6c141c52ea26f4952a0ad17d90fed46fab46ea` | `8175d8a200ba4e429587fc9fe0e0f24e9fb121edae5acbae4c7bf2ffc7be2591` |
 
 ## Replacing the defaults
 
