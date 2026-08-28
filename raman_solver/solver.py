@@ -21,11 +21,7 @@ from .profiles import PhysicalProfiles, build_rate_system
 
 
 class RamanSolver:
-    """User-facing Raman solver.
-
-    The default NumPy backend follows the active MATLAB chain:
-    createsignals -> smf_other -> shootbb -> nrk1 -> on/off gain.
-    """
+    """User-facing steady-state Raman gain and noise solver."""
 
     def __init__(self, config: SolverConfig | None = None) -> None:
         self.config = config or SolverConfig.default()

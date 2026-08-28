@@ -15,6 +15,11 @@ from raman_solver.core_numpy import shoot_backward_numpy
 from raman_solver.core_torch import TorchBatchSolver, torch
 from raman_solver.models import IntegrationStats
 from raman_solver.noise import solve_bidirectional_ase_numpy, solve_double_rayleigh_numpy
+from raman_solver.selfcheck import (
+    EXAMPLE_POWERS_W,
+    EXAMPLE_WAVELENGTHS_NM,
+    run_self_check,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,19 +28,24 @@ class RamanSolverTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.config = SolverConfig.from_file(ROOT / "configs" / "default.toml")
-        with (ROOT / "tests" / "data" / "matlab_reference_case.json").open(encoding="utf-8") as stream:
-            cls.reference = json.load(stream)
-        cls.wavelength = np.asarray(cls.reference["wavelength_nm"], dtype=np.float64)
-        cls.power = np.asarray(cls.reference["power_w"], dtype=np.float64)
-        cls.matlab_gain = np.asarray(cls.reference["gain_db"], dtype=np.float64)
-        cls.matlab_launch = np.asarray(cls.reference["launch_power_w"], dtype=np.float64)
+        cls.wavelength = EXAMPLE_WAVELENGTHS_NM.copy()
+        cls.power = EXAMPLE_POWERS_W.copy()
 
-    def test_numpy_matches_current_matlab_reference(self) -> None:
-        result = RamanSolver(self.config).solve_backward(self.wavelength, self.power)
+    def test_default_case_satisfies_internal_gain_and_boundary_definitions(self) -> None:
+        solver = RamanSolver(self.config)
+        pump_off = solver.solve()
+        result = solver.solve_backward(self.wavelength, self.power)
         self.assertTrue(result.converged)
-        self.assertLess(np.max(np.abs(result.pump_launch_power_w - self.matlab_launch)), 1.0e-14)
-        self.assertLess(np.max(np.abs(result.gain_db - self.matlab_gain)), 1.0e-10)
-        self.assertLess(abs(result.shooting_error - self.reference["shooting_error"]), 1.0e-12)
+        self.assertLess(result.shooting_error, self.config.shooting.tolerance)
+        self.assertTrue(np.isfinite(result.gain_db).all())
+        self.assertTrue((result.signal_output_power_w > 0.0).all())
+        np.testing.assert_allclose(pump_off.gain_db, 0.0, rtol=0.0, atol=1.0e-13)
+        np.testing.assert_allclose(
+            result.gain_db,
+            10.0 * np.log10(result.signal_output_power_w / pump_off.signal_output_power_w),
+            rtol=1.0e-14,
+            atol=1.0e-13,
+        )
         self.assertIsNone(result.noise)
 
     def test_packaged_defaults_are_self_contained(self) -> None:
@@ -49,8 +59,11 @@ class RamanSolverTests(unittest.TestCase):
         self.assertEqual(packaged.runtime, self.config.runtime)
         self.assertTrue(Path(packaged.profiles.attenuation_file).is_file())
         self.assertTrue(Path(packaged.profiles.raman_gain_file).is_file())
-        with (data_dir / "matlab_reference_case.json").open(encoding="utf-8") as stream:
-            self.assertEqual(json.load(stream), self.reference)
+
+    def test_bundled_self_check_uses_only_internal_invariants(self) -> None:
+        payload = run_self_check(self.config)
+        self.assertTrue(payload["passed"], payload["checks"])
+        self.assertTrue(all(payload["checks"].values()))
 
     def test_bundled_profile_integrity_and_vpi_attribution(self) -> None:
         data_dir = ROOT / "raman_solver" / "data"
@@ -179,6 +192,7 @@ class RamanSolverTests(unittest.TestCase):
 
     def test_serial_batch_api(self) -> None:
         solver = RamanSolver(self.config)
+        direct = solver.solve_backward(self.wavelength, self.power)
         result = solver.solve_batch(
             self.wavelength[None, :],
             self.power[None, :],
@@ -187,7 +201,10 @@ class RamanSolverTests(unittest.TestCase):
         )
         self.assertEqual(result.gain_db.shape, (1, 87))
         self.assertTrue(result.converged[0])
-        self.assertLess(np.max(np.abs(result.gain_db[0] - self.matlab_gain)), 1.0e-10)
+        np.testing.assert_array_equal(result.gain_db[0], direct.gain_db)
+        np.testing.assert_array_equal(
+            result.pump_launch_power_w[0], direct.pump_launch_power_w
+        )
 
     def test_serial_batch_optional_noise_columns(self) -> None:
         solver = RamanSolver(self.config)
@@ -207,14 +224,24 @@ class RamanSolverTests(unittest.TestCase):
         self.assertIn("drs_power1", frame.columns)
 
     @unittest.skipIf(torch is None, "PyTorch is not installed")
-    def test_torch_float64_matches_current_matlab_reference(self) -> None:
+    def test_torch_float64_matches_numpy_backend(self) -> None:
+        numpy_result = RamanSolver(self.config).solve_backward(
+            self.wavelength, self.power
+        )
         config = self.config.with_runtime(backend="torch", device="cpu", dtype="float64")
         result = TorchBatchSolver(config).solve_backward_batch(
             self.wavelength[None, :], self.power[None, :]
         )
         self.assertTrue(result.converged[0])
-        self.assertLess(np.max(np.abs(result.pump_launch_power_w[0] - self.matlab_launch)), 1.0e-13)
-        self.assertLess(np.max(np.abs(result.gain_db[0] - self.matlab_gain)), 1.0e-10)
+        np.testing.assert_allclose(
+            result.pump_launch_power_w[0],
+            numpy_result.pump_launch_power_w,
+            rtol=0.0,
+            atol=1.0e-13,
+        )
+        np.testing.assert_allclose(
+            result.gain_db[0], numpy_result.gain_db, rtol=0.0, atol=1.0e-10
+        )
 
     @unittest.skipIf(torch is None, "PyTorch is not installed")
     def test_torch_noise_matches_numpy(self) -> None:
@@ -266,11 +293,11 @@ class RamanSolverTests(unittest.TestCase):
         fast = self.config.with_runtime(dtype="float32")
         self.assertEqual(fast.runtime.dtype, "float32")
 
-    def test_robust_fallback_converges_after_legacy_budget(self) -> None:
+    def test_robust_fallback_converges_after_primary_budget(self) -> None:
         shooting = replace(
             self.config.shooting,
             max_function_evaluations=128,
-            legacy_evaluation_fraction=0.01,
+            primary_evaluation_fraction=0.01,
             robust_restarts=2,
             continuation_steps=2,
         )

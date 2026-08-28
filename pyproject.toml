@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "raman-solve-fast"
-version = "0.3.0"
+version = "0.4.0"
 description = "A stable Raman-amplifier gain, ASE, DRS, and noise-figure solver"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -58,7 +58,7 @@ where = ["."]
 include = ["raman_solver*"]
 
 [tool.setuptools.package-data]
-raman_solver = ["data/*.dat", "data/*.json", "data/*.md", "data/*.toml"]
+raman_solver = ["data/*.dat", "data/*.md", "data/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -23,9 +23,10 @@ python -m twine check dist/*
 ## Numerical changes
 
 Changes to equations, interpolation, integration, shooting, defaults, or output
-definitions must include regression evidence. State the reference backend,
-precision, tolerances, hardware, sample count, failure count, and maximum/RMS
-error. Do not replace a failed sample with a fabricated numerical value.
+definitions must include self-contained numerical evidence. State the tested
+invariants, backends, precision, tolerances, hardware, sample count, failure
+count, and cross-backend error where applicable. Do not replace a failed sample
+with a fabricated numerical value.
 
 ## Parameter files
 

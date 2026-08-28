@@ -35,7 +35,7 @@ class ShootingResult:
     iterations: int
     converged: bool
     stats: IntegrationStats
-    method: str = "legacy_newton"
+    method: str = "primary_newton"
     termination_reason: str = "unknown"
     function_evaluations: int = 0
     fallback_used: bool = False
@@ -67,7 +67,7 @@ def integrate_endpoint_numpy(
     error_start: int = 0,
     deadline: float | None = None,
 ) -> tuple[np.ndarray, IntegrationStats]:
-    """Port of nrk1.m with hard no-progress, rejection and time budgets."""
+    """Adaptive multiplicative RKF propagation with bounded work."""
     power = np.asarray(initial_power, dtype=np.float64).copy()
     bias = np.asarray(bias, dtype=np.float64)
     matrix = np.asarray(matrix, dtype=np.float64)
@@ -145,7 +145,7 @@ def integrate_endpoint_numpy(
                     ** config.error_exponent
                     * h
                 )
-                # The legacy loop can stall forever when an infinite error makes h=0.
+                # Force finite progress if the adaptive proposal is non-finite.
                 h = float(proposed) if np.isfinite(proposed) and proposed > 0.0 else config.minimum_step_m
                 stats.rejected_steps += 1
                 if stats.rejected_steps > config.max_rejected_steps:
@@ -220,10 +220,10 @@ class _ShootingEvaluationBudget:
     upper: np.ndarray
     raw_evaluate: Callable[[np.ndarray], tuple[np.ndarray, IntegrationStats]]
     maximum: int
-    legacy_maximum: int
+    primary_maximum: int
     deadline: float | None
     total: int = 0
-    legacy: int = 0
+    primary: int = 0
     stats: IntegrationStats = field(default_factory=IntegrationStats)
     best_launch: np.ndarray | None = None
     best_error: float = float("inf")
@@ -237,14 +237,14 @@ class _ShootingEvaluationBudget:
                 f"Shooting exceeded {self.maximum} endpoint evaluations.",
                 code="function_evaluation_limit",
             )
-        if phase == "legacy" and self.legacy >= self.legacy_maximum:
+        if phase == "primary" and self.primary >= self.primary_maximum:
             raise ShootingBudgetExceeded(
-                f"Legacy Newton used its reserved {self.legacy_maximum} evaluations.",
-                code="legacy_evaluation_limit",
+                f"Primary Newton used its reserved {self.primary_maximum} evaluations.",
+                code="primary_evaluation_limit",
             )
         self.total += 1
-        if phase == "legacy":
-            self.legacy += 1
+        if phase == "primary":
+            self.primary += 1
         endpoint, stats = self.raw_evaluate(launch)
         self.stats.add(stats)
         error = float(np.linalg.norm(endpoint - self.target))
@@ -259,7 +259,7 @@ class _ShootingEvaluationBudget:
         return endpoint, stats
 
 
-def _shoot_backward_legacy_numpy(
+def _shoot_backward_primary_numpy(
     *,
     target_backward_power_w: np.ndarray,
     pump_max_w: np.ndarray,
@@ -267,7 +267,7 @@ def _shoot_backward_legacy_numpy(
     evaluate_backward_endpoint,
     config: ShootingConfig,
 ) -> ShootingResult:
-    """The accepted MATLAB-compatible Newton path; fallback is outside this function."""
+    """Primary finite-difference Newton shooting stage."""
     target = np.asarray(target_backward_power_w, dtype=np.float64)
     pump_max = np.asarray(pump_max_w, dtype=np.float64)
     scale = np.asarray(initial_scale, dtype=np.float64).copy()
@@ -296,7 +296,7 @@ def _shoot_backward_legacy_numpy(
                     perturbed_endpoint - target - residual
                 ) / finite_step[column]
             try:
-                # Keep the explicit inverse: it is required for unchanged accepted paths.
+                # Keep the explicit inverse to preserve the solver's defined operation order.
                 delta = -(np.linalg.inv(jacobian) @ residual)
             except np.linalg.LinAlgError as exc:
                 raise ShootingConvergenceError(
@@ -340,7 +340,7 @@ def _shoot_backward_legacy_numpy(
                     total_iterations,
                     True,
                     aggregate,
-                    termination_reason="legacy_converged",
+                    termination_reason="primary_converged",
                 )
             if stagnation_count >= config.stagnation_iterations:
                 raise ShootingConvergenceError(
@@ -355,7 +355,7 @@ def _shoot_backward_legacy_numpy(
         total_iterations,
         False,
         aggregate,
-        termination_reason="legacy_iteration_limit",
+        termination_reason="primary_iteration_limit",
     )
 
 
@@ -490,7 +490,7 @@ def shoot_backward_numpy(
     config: ShootingConfig,
     deadline: float | None = None,
 ) -> ShootingResult:
-    """Run the unchanged legacy path first, then a bounded robust fallback."""
+    """Run the primary Newton stage, then a bounded robust fallback if needed."""
     target = np.asarray(target_backward_power_w, dtype=np.float64)
     pump_max = np.asarray(pump_max_w, dtype=np.float64)
     initial_scale = np.asarray(initial_scale, dtype=np.float64)
@@ -504,45 +504,45 @@ def shoot_backward_numpy(
             termination_reason="invalid_pump_upper_bound",
         )
     maximum = config.max_function_evaluations
-    legacy_maximum = (
+    primary_maximum = (
         maximum
         if not config.robust_fallback
-        else max(1, int(maximum * config.legacy_evaluation_fraction))
+        else max(1, int(maximum * config.primary_evaluation_fraction))
     )
     budget = _ShootingEvaluationBudget(
         target=target,
         upper=pump_max,
         raw_evaluate=evaluate_backward_endpoint,
         maximum=maximum,
-        legacy_maximum=legacy_maximum,
+        primary_maximum=primary_maximum,
         deadline=deadline,
     )
-    legacy_iterations = 0
-    legacy_reason = "legacy_failed"
+    primary_iterations = 0
+    primary_reason = "primary_failed"
     timed_out = False
     try:
-        legacy = _shoot_backward_legacy_numpy(
+        primary = _shoot_backward_primary_numpy(
             target_backward_power_w=target,
             pump_max_w=pump_max,
             initial_scale=initial_scale,
             evaluate_backward_endpoint=lambda launch: budget.evaluate(
-                launch, phase="legacy"
+                launch, phase="primary"
             ),
             config=config,
         )
-        legacy_iterations = legacy.iterations
-        legacy_reason = legacy.termination_reason
-        if legacy.converged:
-            legacy.stats = budget.stats
-            legacy.function_evaluations = budget.total
-            return legacy
+        primary_iterations = primary.iterations
+        primary_reason = primary.termination_reason
+        if primary.converged:
+            primary.stats = budget.stats
+            primary.function_evaluations = budget.total
+            return primary
     except SampleTimeoutError:
         timed_out = True
-        legacy_reason = "sample_timeout"
+        primary_reason = "sample_timeout"
     except ShootingBudgetExceeded as exc:
-        legacy_reason = exc.code
+        primary_reason = exc.code
     except (ShootingConvergenceError, IntegrationError, FloatingPointError) as exc:
-        legacy_reason = f"legacy_failed:{type(exc).__name__}:{exc}"
+        primary_reason = f"primary_failed:{type(exc).__name__}:{exc}"
 
     if timed_out or not config.robust_fallback:
         launch = (
@@ -553,10 +553,10 @@ def shoot_backward_numpy(
         return ShootingResult(
             launch,
             budget.best_error,
-            legacy_iterations,
+            primary_iterations,
             False,
             budget.stats,
-            termination_reason=legacy_reason,
+            termination_reason=primary_reason,
             function_evaluations=budget.total,
             timed_out=timed_out,
         )
@@ -606,7 +606,7 @@ def shoot_backward_numpy(
     return ShootingResult(
         launch,
         error,
-        legacy_iterations + robust_iterations,
+        primary_iterations + robust_iterations,
         converged,
         budget.stats,
         method="bounded_least_squares",

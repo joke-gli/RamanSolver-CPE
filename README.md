@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
 
-RamanSolver-CPE is a high-performance Python solver for steady-state Raman
-amplifier gain with optional amplified spontaneous emission (ASE), double
-Rayleigh scattering (DRS), and noise-figure (NF) calculations.
+RamanSolver-CPE is a standalone, high-performance Python solver for
+steady-state Raman-amplifier gain with optional amplified spontaneous emission
+(ASE), double Rayleigh scattering (DRS), and noise-figure (NF) calculations.
 
 > **Parameter provenance:** the bundled default fiber values and the
 > attenuation/Raman-gain profiles were transcribed from the VPI parameter file
@@ -15,10 +15,10 @@ Rayleigh scattering (DRS), and noise-figure (NF) calculations.
 > and its exact filename/version was not preserved. See
 > [Parameter provenance](docs/PARAMETER_PROVENANCE.md) and [NOTICE](NOTICE).
 
-The deterministic float64 path preserves the locked attenuation/Raman
-interpolation, coupling equations, finite-difference Newton updates, and
-multiplicative RKF stages used by the reference calculation. The legacy MATLAB
-solver is not included and is not a runtime dependency.
+The repository is self-contained for the bundled default case. The numerical
+profiles and parameters required at runtime are included, and VPI software or
+the original VPI file is not required to install, solve, or run the internal
+checks.
 
 ## Capabilities
 
@@ -31,15 +31,15 @@ solver is not included and is not a runtime dependency.
 - CSV, Excel, Parquet, and JSON input/output.
 - Uniform, Latin-hypercube, and Sobol pump sampling.
 - TOML, JSON, and YAML configuration plus per-field CLI overrides.
-- Custom .dat, .txt, .csv, .xlsx, and .mat physical-profile import.
+- Custom `.dat`, `.txt`, `.csv`, `.xlsx`, and `.xls` physical profiles.
 - Python API, CLI, Streamlit GUI, and optional FastAPI service.
 - Bounded shooting with deterministic fallback, continuation, hard work budgets,
   timeout status, failed-sample isolation, and CUDA bad-block bisection.
-- A locked MATLAB reference case and automated numerical regression tests.
+- Equation- and invariant-based self-checks with no external output baseline.
 
 ## Installation
 
-Create an isolated environment and install only the core solver:
+Create an isolated environment and install the core solver:
 
 ~~~bash
 python -m venv .venv
@@ -54,9 +54,8 @@ python -m pip install -e ".[gui,api]"
 ~~~
 
 For PyTorch/CUDA execution, first install the PyTorch build appropriate for the
-target driver and CUDA runtime, then install this project. The convenience
-requirements.txt intentionally does not replace a hardware-specific PyTorch
-installation.
+target driver and CUDA runtime, then install this project. `requirements.txt`
+intentionally does not replace a hardware-specific PyTorch installation.
 
 ## Minimal Python API
 
@@ -96,8 +95,8 @@ print(result.noise.noise_figure_db)
 print(result.noise.double_rayleigh_forward_power_w)
 ~~~
 
-Windows multiprocessing callers must retain an if-name-main guard. A complete
-single/batch example is available in
+Windows multiprocessing callers must retain an `if __name__ == "__main__"`
+guard. A complete single/batch example is available in
 [examples/quick_start.py](examples/quick_start.py).
 
 ## Dataset generation
@@ -128,10 +127,11 @@ python -m raman_solver batch \
   --backend cuda --batch-size 512 --calculations gain,ase,drs,nf
 ~~~
 
-Input tables use lambda1..lambdaN and power1..powerN. Output always includes the
-gain spectrum, shooting boundary estimate, residual, iterations, convergence
-state, termination reason, and elapsed time. Selected calculations add ASE PSD
-and power, single/double Rayleigh power, NF, ASE OSNR, and DRS-to-signal columns.
+Input tables use `lambda1..lambdaN` and `power1..powerN`. Output always includes
+the gain spectrum, shooting boundary estimate, residual, iterations,
+convergence state, termination reason, and elapsed time. Selected calculations
+add ASE PSD and power, single/double Rayleigh power, NF, ASE OSNR, and
+DRS-to-signal columns.
 
 Any setting can be overridden without editing a configuration file:
 
@@ -144,6 +144,18 @@ python -m raman_solver solve ... \
   --set profiles.raman_gain_file="/path/to/custom_gain.dat"
 ~~~
 
+## Installed-package self-check
+
+The self-check solves the bundled example twice and evaluates only internal
+contracts: convergence, boundary tolerance, finite outputs, deterministic
+gain/noise separation, and non-negative ASE/DRS power.
+
+~~~bash
+python -m raman_solver self-check
+~~~
+
+It returns a JSON object and a non-zero process status if any check fails.
+
 ## Interactive interface and REST API
 
 Launch the Streamlit interface:
@@ -152,10 +164,10 @@ Launch the Streamlit interface:
 python -m raman_solver gui --port 8501
 ~~~
 
-On Windows, run_gui.ps1 and run_gui.bat provide equivalent launchers. The
+On Windows, `run_gui.ps1` and `run_gui.bat` provide equivalent launchers. The
 interface exposes all solver/runtime settings, selectable physical-profile
-files, single and batch execution, dataset sampling, regression validation,
-plots, downloads, and configuration export.
+files, single and batch execution, dataset sampling, plots, downloads, and
+configuration export.
 
 Launch the optional API:
 
@@ -163,67 +175,46 @@ Launch the optional API:
 python -m raman_solver serve --host 127.0.0.1 --port 8000
 ~~~
 
-Interactive API documentation is then available at http://127.0.0.1:8000/docs.
-The service provides /health, /solve, and /batch; request bodies can set
-calculations to gain, ase, drs, and nf independently.
+Interactive API documentation is then available at `http://127.0.0.1:8000/docs`.
+The service provides `/health`, `/solve`, and `/batch`; request bodies can select
+gain, ASE, DRS, and NF independently.
 
 ## Noise definitions
 
 - Internal ASE spectral density is single-polarization W/Hz; polarization modes
-  and the reporting bandwidth are applied only to reported power.
+  and reporting bandwidth are applied only to output power.
 - The default reporting bandwidth is converted wavelength-by-wavelength from
   0.1 nm unless a fixed bandwidth in Hz is supplied.
-- ASE boundary conditions use a direct 2-by-2 transfer solution, not an
-  unbounded fixed-point loop.
+- ASE boundary conditions use a direct 2-by-2 transfer solution.
 - DRS follows signal to backward SRB to forward DRB/DRS; first-order Rayleigh
   power is not reported as forward DRS.
 - Standard NF is calculated from ASE. Coherent DRS is reported separately as
   DRS/signal because combining it with ASE requires a receiver/coherence model.
-- effective_noise_figure_db uses Raman on/off gain; span_noise_figure_db uses
-  the complete-span net-gain reference. noise.nf_reference selects the generic
-  noise_figure_db field.
+- `effective_noise_figure_db` uses Raman on/off gain;
+  `span_noise_figure_db` uses complete-span net gain; `noise.nf_reference`
+  selects `noise_figure_db`.
 
-See [Noise-model audit](docs/NOISE_MODEL_AUDIT.md) for equations, assumptions,
-reference planes, convergence evidence, and excluded physical effects.
+See [Noise model](docs/NOISE_MODEL.md) for equations, assumptions, internal
+checks, and excluded physical effects.
 
-## Convergence and safety
+## Convergence and bounded work
 
-The solver first runs the locked legacy Newton path. A successful sample keeps
-the same operation order and numerical result. Only after singularity,
-line-search failure, stagnation, or reserved-budget exhaustion does it use
-bounded, scaled, multi-start least squares and staged continuation.
+The solver first runs a finite-difference Newton shooting stage. Only after
+singularity, line-search failure, stagnation, or reserved-budget exhaustion
+does it use bounded, scaled, multi-start least squares and staged continuation.
 
 The default CPU sample has a 5-second wall-clock limit and 1,024 total endpoint
 integrations. Accepted/rejected RKF steps, Newton iterations, line-search steps,
-restarts, noise-grid points, and CUDA work are also bounded. A failed sample
-returns a status and reason with NaN numerical arrays (null in strict JSON), so
-it cannot silently contaminate a training dataset. Setting
-runtime.max_sample_seconds=0 disables the CPU wall-clock guard and is not
+restarts, noise-grid points, and tensor work are also bounded. A failed sample
+returns a status and reason with NaN numerical arrays (`null` in strict JSON),
+so it cannot silently contaminate a training dataset. Setting
+`runtime.max_sample_seconds=0` disables the CPU wall-clock guard and is not
 recommended for production generation.
 
-See [Stability report](docs/STABILITY_REPORT.md) for stress-test evidence and
-the exact safety budgets.
+See [Numerical convergence and safety](docs/NUMERICAL_SAFETY.md) for the exact
+budgets and self-contained test contracts.
 
-## Locked numerical evidence
-
-For the bundled seven-pump, 87-signal-point reference case, the recorded MATLAB
-R2023a comparison is:
-
-| Metric | NumPy float64 result |
-|---|---:|
-| Maximum backward-boundary difference | 7.29e-17 W |
-| Maximum gain difference | 2.95e-13 dB |
-| Gain RMSE | 1.78e-13 dB |
-| Recorded MATLAB core time | 22.47 s |
-| Recorded NumPy median core time | 0.151 s |
-
-These timings are a historical machine-specific snapshot, not a portable
-performance guarantee. CUDA follows a different parallel operation order, so
-the acceptance target is double-precision tolerance agreement rather than
-cross-hardware bitwise identity. Real NVIDIA CUDA throughput has not been
-measured in the recorded development environment.
-
-Run the local acceptance suite:
+## Development checks
 
 ~~~bash
 python -m ruff check .
@@ -233,17 +224,18 @@ python tests/stability_benchmark.py --samples 64 --workers 4
 python tests/noise_benchmark.py --repeat 20
 ~~~
 
-Full evidence and limitations are in the
-[Validation report](docs/VALIDATION_REPORT.md).
+CUDA follows a parallel operation order and may not be bitwise identical across
+hardware. Use explicit double-precision tolerances and benchmark the actual GPU,
+driver, and PyTorch build before making production-throughput claims.
 
 ## Reproducibility boundary
 
 The repository contains the Python solver, bundled profiles, configuration,
-tests, and a locked reference-output record. It does not contain MATLAB, VPI,
-their proprietary source/project files, or an independently measured fiber
-dataset. For research claims, preserve the exact configuration, input table,
-profile checksums, package commit, Python/PyTorch versions, precision, hardware,
-failure rows, and convergence settings.
+tests, and example inputs. It does not contain VPI software, proprietary VPI
+project files, or an independently measured fiber dataset. For research claims,
+preserve the exact configuration, input table, profile checksums, package
+commit, Python/PyTorch versions, precision, hardware, failure rows, and
+convergence settings.
 
 ## Contributing, security, citation, and license
 

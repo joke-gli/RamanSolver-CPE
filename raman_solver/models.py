@@ -51,7 +51,7 @@ class PumpConfiguration:
         if np.any(fp < 0) or np.any(bp < 0):
             raise ValueError("Pump powers cannot be negative.")
         if len(bw):
-            # MATLAB createpumps sorts backward pumps by descending frequency.
+            # Coupled-power assembly expects backward pumps in descending frequency.
             order = np.argsort(-(SPEED_OF_LIGHT_NM_HZ / bw), kind="stable")
             bw = bw[order]
             bp = bp[order]

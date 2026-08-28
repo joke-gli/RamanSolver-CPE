@@ -12,8 +12,6 @@ class ProfileConfig:
     attenuation_file: str
     raman_gain_file: str
     raman_cutoff_hz: float = 3.505e13
-    attenuation_variable: str = ""
-    raman_gain_variable: str = ""
     attenuation_x_scale: float = 1.0
     attenuation_y_scale: float = 1.0
     raman_frequency_scale: float = 1.0
@@ -80,7 +78,7 @@ class ShootingConfig:
     max_line_search: int = 64
     robust_fallback: bool = True
     max_function_evaluations: int = 1024
-    legacy_evaluation_fraction: float = 0.75
+    primary_evaluation_fraction: float = 0.75
     robust_restarts: int = 4
     continuation_steps: int = 4
     stagnation_iterations: int = 50
@@ -217,8 +215,8 @@ class SolverConfig:
             raise ValueError("Shooting tolerance and max_iterations are invalid.")
         if self.shooting.max_function_evaluations < 1:
             raise ValueError("shooting.max_function_evaluations must be positive.")
-        if not 0.0 < self.shooting.legacy_evaluation_fraction <= 1.0:
-            raise ValueError("shooting.legacy_evaluation_fraction must be in (0, 1].")
+        if not 0.0 < self.shooting.primary_evaluation_fraction <= 1.0:
+            raise ValueError("shooting.primary_evaluation_fraction must be in (0, 1].")
         if self.shooting.robust_restarts < 1 or self.shooting.continuation_steps < 1:
             raise ValueError("Robust shooting restart and continuation limits must be positive.")
         if self.shooting.stagnation_iterations < 1:

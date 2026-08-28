@@ -50,8 +50,8 @@ def build_config(base: SolverConfig) -> SolverConfig:
     payload = base.to_dict()
     st.sidebar.header("Solver settings")
     with st.sidebar.expander("Physical profile files", expanded=True):
-        attenuation_upload = st.file_uploader("Attenuation profile", key="attenuation", type=["dat", "txt", "csv", "xlsx", "xls", "mat"])
-        raman_upload = st.file_uploader("Raman-gain profile", key="raman", type=["dat", "txt", "csv", "xlsx", "xls", "mat"])
+        attenuation_upload = st.file_uploader("Attenuation profile", key="attenuation", type=["dat", "txt", "csv", "xlsx", "xls"])
+        raman_upload = st.file_uploader("Raman-gain profile", key="raman", type=["dat", "txt", "csv", "xlsx", "xls"])
         payload["profiles"]["attenuation_file"] = st.text_input(
             "Attenuation file path",
             persist_upload(attenuation_upload, "profiles") or payload["profiles"]["attenuation_file"],
@@ -62,12 +62,6 @@ def build_config(base: SolverConfig) -> SolverConfig:
         )
         payload["profiles"]["raman_cutoff_hz"] = st.number_input(
             "Raman frequency-shift cutoff / Hz", value=float(payload["profiles"]["raman_cutoff_hz"]), format="%.6e"
-        )
-        payload["profiles"]["attenuation_variable"] = st.text_input(
-            "Attenuation MAT variable (blank for non-MAT)", payload["profiles"]["attenuation_variable"]
-        )
-        payload["profiles"]["raman_gain_variable"] = st.text_input(
-            "Raman-gain MAT variable (blank for non-MAT)", payload["profiles"]["raman_gain_variable"]
         )
         scale_columns = st.columns(2)
         payload["profiles"]["attenuation_x_scale"] = scale_columns[0].number_input(
@@ -249,11 +243,11 @@ def build_config(base: SolverConfig) -> SolverConfig:
             value=int(payload["shooting"]["max_function_evaluations"]),
             step=1,
         )
-        payload["shooting"]["legacy_evaluation_fraction"] = st.number_input(
-            "Locked Newton budget fraction",
+        payload["shooting"]["primary_evaluation_fraction"] = st.number_input(
+            "Primary Newton budget fraction",
             min_value=0.01,
             max_value=1.0,
-            value=float(payload["shooting"]["legacy_evaluation_fraction"]),
+            value=float(payload["shooting"]["primary_evaluation_fraction"]),
         )
         payload["shooting"]["robust_restarts"] = st.number_input(
             "Robust fallback starts",
@@ -309,7 +303,7 @@ def build_config(base: SolverConfig) -> SolverConfig:
     return SolverConfig.from_mapping(payload, base_dir=PACKAGE_ROOT)
 
 
-def reference_pump_table() -> pd.DataFrame:
+def example_pump_table() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "direction": ["backward"] * 7,
@@ -367,10 +361,10 @@ def run_single(config: SolverConfig) -> None:
     st.subheader("Single-configuration simulation")
     st.caption(
         "Single runs use the low-overhead NumPy backend and support forward, "
-        "backward, or mixed pumps. The default table is the locked MATLAB regression case."
+        "backward, or mixed pumps. The default table is a bundled example configuration."
     )
     table = st.data_editor(
-        st.session_state.get("single_pumps", reference_pump_table()),
+        st.session_state.get("single_pumps", example_pump_table()),
         num_rows="dynamic",
         width="stretch",
         column_config={
@@ -564,44 +558,6 @@ def run_batch(config: SolverConfig) -> None:
         )
 
 
-def run_validation(config: SolverConfig) -> None:
-    st.subheader("Numerical regression and reference validation")
-    st.caption("The reference table must contain lambda1..lambdaN, power1..powerN, and gain1..gainM.")
-    upload = st.file_uploader("Reference CSV/XLSX", type=["csv", "xlsx", "xls"], key="validation_upload")
-    local = st.text_input("Or reference file path", "")
-    if upload is None and not local:
-        st.info("Select an existing dataset or a reference file exported from MATLAB.")
-        return
-    frame = dataframe_from_upload(upload) if upload is not None else (
-        pd.read_csv(local) if Path(local).suffix.lower() == ".csv" else pd.read_excel(local)
-    )
-    wavelength_columns, power_columns = infer_pump_columns(frame)
-    gain_columns = [f"gain{i}" for i in range(1, config.signal.count + 1)]
-    rows = st.number_input("Validation rows", min_value=1, max_value=len(frame), value=min(10, len(frame)), step=1)
-    if st.button("Run numerical regression"):
-        subset = frame.iloc[: int(rows)]
-        with st.spinner("Comparing every gain point with the reference..."):
-            result = solve_backward_batch(
-                config,
-                subset[wavelength_columns].to_numpy(float),
-                subset[power_columns].to_numpy(float),
-                backend="numpy",
-                workers=1,
-            )
-        reference = subset[gain_columns].to_numpy(float)
-        difference = result.gain_db - reference
-        st.session_state["validation_metrics"] = {
-            "maximum_absolute_error_db": float(np.max(np.abs(difference))),
-            "mean_absolute_error_db": float(np.mean(np.abs(difference))),
-            "RMSE/dB": float(np.sqrt(np.mean(difference**2))),
-            "convergence_rate": float(result.converged.mean()),
-            "total_elapsed_seconds": result.elapsed_seconds,
-        }
-    metrics = st.session_state.get("validation_metrics")
-    if metrics:
-        st.json(metrics)
-
-
 def run_configuration(config: SolverConfig) -> None:
     st.subheader("Configuration, interfaces, and runtime guidance")
     payload = json.dumps(config.to_dict(), ensure_ascii=False, indent=2)
@@ -637,7 +593,7 @@ python -m raman_solver batch --input pumps.xlsx --output dataset.csv --backend c
 python -m raman_solver batch --input pumps.xlsx --output dataset.csv --backend cuda --batch-size 512 --calculations gain,ase,drs,nf
 ```
 
-- `float64` is the default precision used for MATLAB-reference agreement.
+- `float64` is the default precision for reproducible scientific calculations.
 - Use `float32` only when reduced precision is explicitly acceptable.
 - Prefer NumPy for one sample, CPU multiprocessing for large CPU datasets, and CUDA for sufficiently large batches.
 - NF defaults to the Raman on/off effective-gain reference; coherent DRS is always reported separately from ASE NF.
@@ -648,20 +604,18 @@ python -m raman_solver batch --input pumps.xlsx --output dataset.csv --backend c
 def main() -> None:
     st.set_page_config(page_title="RamanSolve Fast", page_icon="⚡", layout="wide")
     st.title("RamanSolve Fast")
-    st.caption("MATLAB-reference gain compatibility · Optional ASE/DRS/NF · NumPy/CPU multiprocessing/PyTorch-CUDA")
+    st.caption("Standalone Raman gain solver · Optional ASE/DRS/NF · NumPy/CPU multiprocessing/PyTorch-CUDA")
     try:
         config = build_config(base_config())
     except Exception as exc:
         st.error(f"Invalid configuration: {exc}")
         st.stop()
-    tabs = st.tabs(["Single configuration", "Batch dataset", "Numerical regression", "Configuration and API"])
+    tabs = st.tabs(["Single configuration", "Batch dataset", "Configuration and API"])
     with tabs[0]:
         run_single(config)
     with tabs[1]:
         run_batch(config)
     with tabs[2]:
-        run_validation(config)
-    with tabs[3]:
         run_configuration(config)
 
 

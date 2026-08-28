@@ -1,4 +1,4 @@
-"""High-performance Raman amplifier solver with MATLAB-compatible numerics."""
+"""High-performance steady-state Raman amplifier solver."""
 
 from .config import NoiseConfig, SolverConfig
 from .models import NoiseResult, PumpConfiguration, SimulationResult
@@ -12,4 +12,4 @@ __all__ = [
     "SimulationResult",
     "SolverConfig",
 ]
-__version__ = "0.3.0"
+__version__ = "0.4.0"

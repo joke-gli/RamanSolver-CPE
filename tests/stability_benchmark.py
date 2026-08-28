@@ -36,14 +36,14 @@ def stress_design(
     return wavelengths, powers
 
 
-def configured(*, robust: bool, seconds: float, legacy_evaluations: int) -> SolverConfig:
+def configured(*, robust: bool, seconds: float, primary_evaluations: int) -> SolverConfig:
     base = SolverConfig.from_file(ROOT / "configs" / "default.toml")
     payload = base.to_dict()
     payload["shooting"]["robust_fallback"] = robust
     payload["shooting"]["max_function_evaluations"] = (
-        legacy_evaluations * 2 if robust else legacy_evaluations
+        primary_evaluations * 2 if robust else primary_evaluations
     )
-    payload["shooting"]["legacy_evaluation_fraction"] = 0.5
+    payload["shooting"]["primary_evaluation_fraction"] = 0.5
     payload["runtime"]["max_sample_seconds"] = seconds
     payload["runtime"]["fail_fast"] = False
     payload["runtime"]["return_best_on_failure"] = False
@@ -60,17 +60,17 @@ def run(
     power_high: float,
 ) -> dict:
     wavelengths, powers = stress_design(sample_count, seed, power_low, power_high)
-    legacy = RamanSolver(configured(robust=False, seconds=seconds, legacy_evaluations=evaluations)).solve_batch(
+    primary = RamanSolver(configured(robust=False, seconds=seconds, primary_evaluations=evaluations)).solve_batch(
         wavelengths, powers, backend="cpu", workers=workers
     )
-    robust = RamanSolver(configured(robust=True, seconds=seconds, legacy_evaluations=evaluations)).solve_batch(
+    robust = RamanSolver(configured(robust=True, seconds=seconds, primary_evaluations=evaluations)).solve_batch(
         wavelengths, powers, backend="cpu", workers=workers
     )
-    improved = np.flatnonzero(robust.converged & ~legacy.converged)
-    regressed = np.flatnonzero(legacy.converged & ~robust.converged)
-    both = legacy.converged & robust.converged
+    improved = np.flatnonzero(robust.converged & ~primary.converged)
+    regressed = np.flatnonzero(primary.converged & ~robust.converged)
+    both = primary.converged & robust.converged
     max_gain_difference = (
-        float(np.max(np.abs(legacy.gain_db[both] - robust.gain_db[both])))
+        float(np.max(np.abs(primary.gain_db[both] - robust.gain_db[both])))
         if both.any()
         else None
     )
@@ -78,12 +78,12 @@ def run(
         "sample_count": sample_count,
         "seed": seed,
         "max_sample_seconds": seconds,
-        "legacy_function_evaluations": evaluations,
+        "primary_function_evaluations": evaluations,
         "robust_total_function_evaluations": evaluations * 2,
         "workers": workers,
         "power_low_w": power_low,
         "power_high_w": power_high,
-        "legacy": legacy.summary(),
+        "primary": primary.summary(),
         "robust": robust.summary(),
         "newly_converged_indices": improved.tolist(),
         "regressed_indices": regressed.tolist(),
@@ -92,7 +92,7 @@ def run(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Compare bounded legacy and robust shooting.")
+    parser = argparse.ArgumentParser(description="Compare primary and two-stage bounded shooting.")
     parser.add_argument("--samples", type=int, default=64)
     parser.add_argument("--seed", type=int, default=20260823)
     parser.add_argument("--seconds", type=float, default=2.0)

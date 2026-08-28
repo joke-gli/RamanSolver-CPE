@@ -52,7 +52,7 @@ def _fixed_power_profile_numpy(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fourth-order log-power propagation on the bounded noise grid.
 
-    The main gain endpoint remains the adaptive MATLAB-compatible result.  This
+    The main gain endpoint remains the adaptive solver result. This
     inexpensive reconstruction supplies midpoint pump/signal powers to the
     perturbative ASE and Rayleigh equations without changing that endpoint.
     """

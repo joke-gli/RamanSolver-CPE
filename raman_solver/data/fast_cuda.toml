@@ -6,8 +6,6 @@
 attenuation_file = "Attenuation1.dat"
 raman_gain_file = "RamanGain(1500).dat"
 raman_cutoff_hz = 3.505e13
-attenuation_variable = ""
-raman_gain_variable = ""
 attenuation_x_scale = 1.0
 attenuation_y_scale = 1.0
 raman_frequency_scale = 1.0
@@ -57,7 +55,7 @@ max_restarts = 24
 max_line_search = 64
 robust_fallback = true
 max_function_evaluations = 1024
-legacy_evaluation_fraction = 0.75
+primary_evaluation_fraction = 0.75
 robust_restarts = 4
 continuation_steps = 4
 stagnation_iterations = 50

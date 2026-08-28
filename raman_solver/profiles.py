@@ -9,7 +9,7 @@ from .config import SolverConfig
 from .models import SPEED_OF_LIGHT_NM_HZ
 
 
-def load_numeric_profile(path: str, variable: str = "") -> np.ndarray:
+def load_numeric_profile(path: str) -> np.ndarray:
     profile_path = Path(path)
     suffix = profile_path.suffix.lower()
     if suffix in {".xlsx", ".xls"}:
@@ -18,30 +18,6 @@ def load_numeric_profile(path: str, variable: str = "") -> np.ndarray:
         values = pd.read_excel(profile_path, header=None).select_dtypes(include=[np.number]).to_numpy()
     elif suffix == ".csv":
         values = np.loadtxt(profile_path, delimiter=",", dtype=np.float64)
-    elif suffix == ".mat":
-        try:
-            from scipy.io import loadmat
-        except ImportError as exc:  # pragma: no cover - optional format
-            raise RuntimeError("scipy is required to read MATLAB .mat parameter files.") from exc
-        payload = loadmat(profile_path)
-        if variable:
-            if variable not in payload:
-                raise KeyError(f"Variable {variable!r} was not found in {profile_path}.")
-            values = payload[variable]
-        else:
-            candidates = [
-                value
-                for key, value in payload.items()
-                if not key.startswith("__")
-                and isinstance(value, np.ndarray)
-                and value.ndim == 2
-                and value.shape[1] >= 2
-            ]
-            if len(candidates) != 1:
-                raise ValueError(
-                    f"Select a .mat variable explicitly; found {len(candidates)} numeric table candidates."
-                )
-            values = candidates[0]
     else:
         values = np.loadtxt(profile_path, dtype=np.float64)
     values = np.asarray(values, dtype=np.float64)
@@ -51,7 +27,7 @@ def load_numeric_profile(path: str, variable: str = "") -> np.ndarray:
 
 
 def linear_interp_extrap(x: np.ndarray, xp: np.ndarray, fp: np.ndarray) -> np.ndarray:
-    """MATLAB interp1(..., 'linear', 'extrap') equivalent for sorted xp."""
+    """Linear interpolation with linear extrapolation for sorted coordinates."""
     x = np.asarray(x, dtype=np.float64)
     flat = x.reshape(-1)
     indices = np.searchsorted(xp, flat, side="left")
@@ -72,12 +48,8 @@ class PhysicalProfiles:
 
     @classmethod
     def load(cls, config: SolverConfig) -> PhysicalProfiles:
-        attenuation = load_numeric_profile(
-            config.profiles.attenuation_file, config.profiles.attenuation_variable
-        )
-        raman = load_numeric_profile(
-            config.profiles.raman_gain_file, config.profiles.raman_gain_variable
-        )
+        attenuation = load_numeric_profile(config.profiles.attenuation_file)
+        raman = load_numeric_profile(config.profiles.raman_gain_file)
         attenuation = attenuation.copy()
         raman = raman.copy()
         attenuation[:, 0] *= config.profiles.attenuation_x_scale
@@ -119,7 +91,7 @@ def build_rate_system(
     *,
     keff: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build rate = bias + matrix @ power for the legacy Raman equations."""
+    """Build the coupled-power rate system: rate = bias + matrix @ power."""
     wavelength_nm = np.asarray(wavelength_nm, dtype=np.float64).reshape(-1)
     direction = np.asarray(direction, dtype=np.float64).reshape(-1)
     if len(wavelength_nm) != len(direction):

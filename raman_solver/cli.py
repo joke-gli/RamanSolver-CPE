@@ -4,7 +4,6 @@ import argparse
 import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +12,7 @@ from .batch import infer_pump_columns, solve_backward_batch
 from .config import SolverConfig, save_config_json
 from .io import parse_number_list, read_table, write_json, write_table
 from .models import PumpConfiguration
+from .selfcheck import run_self_check
 from .solver import RamanSolver
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -90,29 +90,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated: gain,ase,drs,nf. Defaults to the config file.",
     )
 
-    validate = sub.add_parser("validate", help="Compare solver outputs with gain columns in a reference table")
-    _add_common(validate)
-    validate.add_argument("--input", type=Path, required=True)
-    validate.add_argument("--rows", type=int, default=10)
-    validate.add_argument("--backend", choices=("numpy", "cpu", "torch", "cuda"), default="numpy")
-    validate.add_argument("--workers", type=int, default=1)
-    validate.add_argument("--batch-size", type=int, default=None)
-    validate.add_argument("--output", type=Path, default=None)
-
     config = sub.add_parser("config", help="Print or export the fully resolved configuration")
     _add_common(config)
     config.add_argument("--output", type=Path, default=None)
 
-    benchmark = sub.add_parser("benchmark", help="Run the fixed MATLAB parity/performance case")
-    _add_common(benchmark)
-    benchmark.add_argument(
-        "--reference",
-        type=Path,
-        default=PACKAGE_DATA / "matlab_reference_case.json",
+    self_check = sub.add_parser(
+        "self-check",
+        help="Run solver invariants without an external comparison file",
     )
-    benchmark.add_argument("--repeat", type=int, default=3)
-    benchmark.add_argument("--torch-device", default=None, help="Optional torch device, e.g. cpu or cuda:0")
-    benchmark.add_argument("--output", type=Path, default=None)
+    _add_common(self_check)
+    self_check.add_argument("--output", type=Path, default=None)
 
     gui = sub.add_parser("gui", help="Launch the Streamlit interface")
     gui.add_argument("--port", type=int, default=8501)
@@ -168,43 +155,6 @@ def command_batch(args: argparse.Namespace) -> int:
     return 0 if summary["failed_count"] == 0 else 2
 
 
-def command_validate(args: argparse.Namespace) -> int:
-    config = load_config(args.config, args.set)
-    frame = read_table(args.input)
-    if args.rows > 0:
-        frame = frame.iloc[: args.rows].copy()
-    wavelength_columns, power_columns = infer_pump_columns(frame)
-    gain_columns = [f"gain{i}" for i in range(1, config.signal.count + 1)]
-    missing = [column for column in gain_columns if column not in frame.columns]
-    if missing:
-        raise ValueError(f"Reference table is missing gain columns, beginning with: {missing[:5]}")
-    result = solve_backward_batch(
-        config,
-        frame[wavelength_columns].to_numpy(dtype=np.float64),
-        frame[power_columns].to_numpy(dtype=np.float64),
-        backend=args.backend,
-        workers=args.workers,
-        batch_size=args.batch_size,
-    )
-    reference = frame[gain_columns].to_numpy(dtype=np.float64)
-    difference = result.gain_db - reference
-    per_row_max = np.max(np.abs(difference), axis=1)
-    per_row_rmse = np.sqrt(np.mean(difference**2, axis=1))
-    payload = {
-        **result.summary(),
-        "reference": str(args.input.resolve()),
-        "maximum_absolute_gain_error_db": float(np.max(per_row_max)),
-        "mean_absolute_gain_error_db": float(np.mean(np.abs(difference))),
-        "mean_row_rmse_db": float(np.mean(per_row_rmse)),
-        "per_row_max_absolute_error_db": per_row_max.tolist(),
-        "per_row_rmse_db": per_row_rmse.tolist(),
-    }
-    if args.output:
-        write_json(payload, args.output)
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0
-
-
 def command_config(args: argparse.Namespace) -> int:
     config = load_config(args.config, args.set)
     if args.output:
@@ -213,61 +163,13 @@ def command_config(args: argparse.Namespace) -> int:
     return 0
 
 
-def command_benchmark(args: argparse.Namespace) -> int:
+def command_self_check(args: argparse.Namespace) -> int:
     config = load_config(args.config, args.set)
-    with args.reference.open(encoding="utf-8") as stream:
-        reference = json.load(stream)
-    wavelength = np.asarray(reference["wavelength_nm"], dtype=np.float64)
-    power = np.asarray(reference["power_w"], dtype=np.float64)
-    matlab_gain = np.asarray(reference["gain_db"], dtype=np.float64)
-    matlab_launch = np.asarray(reference["launch_power_w"], dtype=np.float64)
-    solver = RamanSolver(config)
-    times = []
-    result = None
-    for _ in range(max(1, args.repeat)):
-        started = time.perf_counter()
-        result = solver.solve_backward(wavelength, power)
-        times.append(time.perf_counter() - started)
-    payload = {
-        "reference": str(args.reference.resolve()),
-        "matlab_elapsed_seconds": reference.get("matlab_elapsed_seconds"),
-        "numpy_repeat": len(times),
-        "numpy_median_seconds": float(np.median(times)),
-        "numpy_minimum_seconds": float(np.min(times)),
-        "numpy_gain_max_abs_error_db": float(np.max(np.abs(result.gain_db - matlab_gain))),
-        "numpy_launch_max_abs_error_w": float(
-            np.max(np.abs(result.pump_launch_power_w - matlab_launch))
-        ),
-        "numpy_shooting_error": result.shooting_error,
-    }
-    if reference.get("matlab_elapsed_seconds"):
-        payload["numpy_speedup_vs_matlab"] = float(
-            reference["matlab_elapsed_seconds"] / payload["numpy_median_seconds"]
-        )
-    if args.torch_device:
-        from .core_torch import TorchBatchSolver
-
-        torch_config = config.with_runtime(
-            backend="torch", device=args.torch_device, dtype="float64"
-        )
-        torch_result = TorchBatchSolver(torch_config).solve_backward_batch(
-            wavelength[None, :], power[None, :]
-        )
-        payload["torch"] = {
-            "device": torch_result.device,
-            "elapsed_seconds": torch_result.elapsed_seconds,
-            "gain_max_abs_error_db": float(
-                np.max(np.abs(torch_result.gain_db[0] - matlab_gain))
-            ),
-            "launch_max_abs_error_w": float(
-                np.max(np.abs(torch_result.pump_launch_power_w[0] - matlab_launch))
-            ),
-            "converged": bool(torch_result.converged[0]),
-        }
+    payload = run_self_check(config)
     if args.output:
         write_json(payload, args.output)
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if payload["passed"] else 2
 
 
 def command_gui(args: argparse.Namespace) -> int:
@@ -310,9 +212,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = {
         "solve": command_solve,
         "batch": command_batch,
-        "validate": command_validate,
         "config": command_config,
-        "benchmark": command_benchmark,
+        "self-check": command_self_check,
         "gui": command_gui,
         "serve": command_serve,
     }

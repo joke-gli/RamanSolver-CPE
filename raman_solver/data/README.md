@@ -2,7 +2,7 @@
 
 The default fiber parameter values and the attenuation and Raman-gain tables in
 this directory were transcribed from the VPI parameter file used by the
-original research project. They are included to reproduce the locked numerical
+original research project. They define the bundled default numerical
 configuration; they are not claimed to be independent measurements or a
 universal standard fiber model.
 

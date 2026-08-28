@@ -45,7 +45,7 @@ below; the parsed numeric values are identical.
 
 ## Replacing the defaults
 
-Custom `.dat`, `.txt`, `.csv`, `.xlsx`, or `.mat` profiles can be selected in
+Custom `.dat`, `.txt`, `.csv`, `.xlsx`, or `.xls` profiles can be selected in
 the configuration, CLI, API, or GUI. Before publishing results, record:
 
 1. the file origin and the right to use or redistribute it;

@@ -39,8 +39,8 @@ def get_solver() -> RamanSolver:
 
 app = FastAPI(
     title="RamanSolve Fast API",
-    version="0.3.0",
-    description="MATLAB-compatible Raman gain solver with optional ASE, DRS and NF.",
+    version="0.4.0",
+    description="Standalone Raman gain solver with optional ASE, DRS and NF.",
 )
 
 

@@ -441,7 +441,7 @@ class TorchBatchSolver:
                 bad_inverse = info != 0
                 delta = -module.bmm(inverse, residual.unsqueeze(2)).squeeze(2)
 
-                # MATLAB's coordinate-wise bound shrink divides the whole update.
+                # Coordinate-wise feasibility checks shrink the whole Newton update.
                 candidate = local_start + delta
                 bound_failed = bad_inverse.clone()
                 for coordinate in range(pump_count):
