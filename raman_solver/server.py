@@ -39,7 +39,7 @@ def get_solver() -> RamanSolver:
 
 app = FastAPI(
     title="RamanSolve Fast API",
-    version="0.4.0",
+    version="0.5.0",
     description="Standalone Raman gain solver with optional ASE, DRS and NF.",
 )
 

@@ -1,19 +1,15 @@
 RamanSolver-CPE
 Copyright (c) 2026 joke-gli
 
-The bundled default fiber parameter values and the attenuation and Raman-gain
-profiles were transcribed from the VPI parameter file used by the original
-research project. The original VPI file and VPI software are not distributed
-with this repository. These values are provided for numerical reproducibility;
-they are not claimed to be independent measurements or a universal standard
-fiber model. See docs/PARAMETER_PROVENANCE.md for the recorded provenance,
-units, mappings, checksums, and known metadata gaps.
+The bundled fiber parameter values and attenuation/Raman-gain profiles are
+sourced from a VPI parameter file. The runtime tables are distributed with the
+solver; VPI software and VPI project files are not distributed. See
+docs/PHYSICAL_PARAMETERS.md for the units, mappings, and checksums.
 
 VPI and VPIphotonics are trademarks of their respective owners. This project
 is independent and is not affiliated with or endorsed by VPIphotonics.
 
-The MIT License applies to the original source code and documentation in this
-repository. It does not grant rights to third-party software, source files,
-trademarks, or data beyond the rights already held by the contributor. Users
-are responsible for complying with any VPI license or agreement applicable to
-their own parameter files.
+The MIT License applies to this project's source code and documentation. It
+does not grant rights to third-party software, source files, trademarks, or
+data beyond the rights held by the contributor. Users are responsible for the
+terms applicable to parameter files they supply.

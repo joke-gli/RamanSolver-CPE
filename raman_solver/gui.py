@@ -13,8 +13,10 @@ import streamlit as st
 
 from raman_solver.batch import infer_pump_columns, solve_backward_batch
 from raman_solver.config import SolverConfig
+from raman_solver.io import read_table
 from raman_solver.models import PumpConfiguration
 from raman_solver.solver import RamanSolver
+from raman_solver.units import PROFILE_UNIT_OPTIONS
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "data" / "default.toml"
@@ -50,8 +52,20 @@ def build_config(base: SolverConfig) -> SolverConfig:
     payload = base.to_dict()
     st.sidebar.header("Solver settings")
     with st.sidebar.expander("Physical profile files", expanded=True):
-        attenuation_upload = st.file_uploader("Attenuation profile", key="attenuation", type=["dat", "txt", "csv", "xlsx", "xls"])
-        raman_upload = st.file_uploader("Raman-gain profile", key="raman", type=["dat", "txt", "csv", "xlsx", "xls"])
+        st.caption(
+            "Bundled profile values are sourced from a VPI parameter file. "
+            "Every imported profile requires explicit physical units."
+        )
+        attenuation_upload = st.file_uploader(
+            "Attenuation profile",
+            key="attenuation",
+            type=["dat", "txt", "csv", "xlsx", "xls", "mat"],
+        )
+        raman_upload = st.file_uploader(
+            "Raman-gain profile",
+            key="raman",
+            type=["dat", "txt", "csv", "xlsx", "xls", "mat"],
+        )
         payload["profiles"]["attenuation_file"] = st.text_input(
             "Attenuation file path",
             persist_upload(attenuation_upload, "profiles") or payload["profiles"]["attenuation_file"],
@@ -63,18 +77,59 @@ def build_config(base: SolverConfig) -> SolverConfig:
         payload["profiles"]["raman_cutoff_hz"] = st.number_input(
             "Raman frequency-shift cutoff / Hz", value=float(payload["profiles"]["raman_cutoff_hz"]), format="%.6e"
         )
-        scale_columns = st.columns(2)
-        payload["profiles"]["attenuation_x_scale"] = scale_columns[0].number_input(
-            "Attenuation x-axis scale", value=float(payload["profiles"]["attenuation_x_scale"]), format="%.6g"
+        unit_columns = st.columns(2)
+        attenuation_wavelength_units = list(PROFILE_UNIT_OPTIONS["attenuation_wavelength"])
+        attenuation_value_units = list(PROFILE_UNIT_OPTIONS["attenuation_value"])
+        raman_frequency_units = list(PROFILE_UNIT_OPTIONS["raman_frequency"])
+        raman_gain_units = list(PROFILE_UNIT_OPTIONS["raman_gain"])
+        payload["profiles"]["attenuation_wavelength_unit"] = unit_columns[0].selectbox(
+            "Attenuation wavelength unit",
+            attenuation_wavelength_units,
+            index=attenuation_wavelength_units.index(payload["profiles"]["attenuation_wavelength_unit"]),
         )
-        payload["profiles"]["attenuation_y_scale"] = scale_columns[1].number_input(
-            "Attenuation y-axis scale", value=float(payload["profiles"]["attenuation_y_scale"]), format="%.6g"
+        payload["profiles"]["attenuation_value_unit"] = unit_columns[1].selectbox(
+            "Attenuation value unit",
+            attenuation_value_units,
+            index=attenuation_value_units.index(payload["profiles"]["attenuation_value_unit"]),
         )
-        payload["profiles"]["raman_frequency_scale"] = scale_columns[0].number_input(
-            "Raman frequency scale", value=float(payload["profiles"]["raman_frequency_scale"]), format="%.6g"
+        payload["profiles"]["raman_frequency_unit"] = unit_columns[0].selectbox(
+            "Raman frequency-shift unit",
+            raman_frequency_units,
+            index=raman_frequency_units.index(payload["profiles"]["raman_frequency_unit"]),
         )
-        payload["profiles"]["raman_gain_scale"] = scale_columns[1].number_input(
-            "Raman-gain scale", value=float(payload["profiles"]["raman_gain_scale"]), format="%.6g"
+        payload["profiles"]["raman_gain_unit"] = unit_columns[1].selectbox(
+            "Raman-gain unit",
+            raman_gain_units,
+            index=raman_gain_units.index(payload["profiles"]["raman_gain_unit"]),
+        )
+        st.caption(
+            "Use one MAT table variable containing two columns, or provide separate x/y vector names. "
+            "Leave all names blank only when the MAT file has exactly one numeric two-column table."
+        )
+        attenuation_mat_columns = st.columns(3)
+        payload["profiles"]["attenuation_mat_variable"] = attenuation_mat_columns[0].text_input(
+            "Attenuation MAT table variable", payload["profiles"]["attenuation_mat_variable"]
+        )
+        payload["profiles"]["attenuation_mat_x_variable"] = attenuation_mat_columns[1].text_input(
+            "Attenuation MAT x variable", payload["profiles"]["attenuation_mat_x_variable"]
+        )
+        payload["profiles"]["attenuation_mat_y_variable"] = attenuation_mat_columns[2].text_input(
+            "Attenuation MAT y variable", payload["profiles"]["attenuation_mat_y_variable"]
+        )
+        raman_mat_columns = st.columns(3)
+        payload["profiles"]["raman_mat_variable"] = raman_mat_columns[0].text_input(
+            "Raman MAT table variable", payload["profiles"]["raman_mat_variable"]
+        )
+        payload["profiles"]["raman_mat_x_variable"] = raman_mat_columns[1].text_input(
+            "Raman MAT x variable", payload["profiles"]["raman_mat_x_variable"]
+        )
+        payload["profiles"]["raman_mat_y_variable"] = raman_mat_columns[2].text_input(
+            "Raman MAT y variable", payload["profiles"]["raman_mat_y_variable"]
+        )
+        payload["profiles"]["allow_profile_extrapolation"] = st.checkbox(
+            "Allow physical-profile extrapolation",
+            value=bool(payload["profiles"]["allow_profile_extrapolation"]),
+            help="Disabled by default so an out-of-range wavelength or Raman shift fails explicitly.",
         )
 
     with st.sidebar.expander("Signal grid", expanded=True):
@@ -93,9 +148,8 @@ def build_config(base: SolverConfig) -> SolverConfig:
 
     with st.sidebar.expander("Fiber parameters"):
         st.caption(
-            "The bundled defaults were transcribed from the original project's VPI "
-            "parameter file. gamma is the Rayleigh backscatter coefficient K (1/m); "
-            "the Raman table uses the locked effective-coupling convention."
+            "gamma is the Rayleigh backscatter coefficient in 1/m. "
+            "Effective area is used when an imported Raman-gain profile is declared in m/W."
         )
         payload["fiber"]["length_m"] = st.number_input(
             "Length / m", min_value=1.0, value=float(payload["fiber"]["length_m"])
@@ -104,7 +158,7 @@ def build_config(base: SolverConfig) -> SolverConfig:
             "Polarization-degeneracy factor keff", min_value=1.0e-12, value=float(payload["fiber"]["keff"])
         )
         payload["fiber"]["gamma"] = st.number_input(
-            "gamma", value=float(payload["fiber"]["gamma"]), format="%.6e"
+            "Rayleigh coefficient gamma / 1/m", value=float(payload["fiber"]["gamma"]), format="%.6e"
         )
         payload["fiber"]["aeff_m2"] = st.number_input(
             "Effective area / m²", value=float(payload["fiber"]["aeff_m2"]), format="%.6e"
@@ -333,6 +387,20 @@ def dataframe_from_upload(upload) -> pd.DataFrame:
 
 
 def random_design_frame(count: int, ranges: pd.DataFrame, method: str, seed: int) -> pd.DataFrame:
+    required = ["lambda_min_nm", "lambda_max_nm", "power_min_w", "power_max_w"]
+    if count < 1 or ranges.empty or any(column not in ranges for column in required):
+        raise ValueError("Sampling requires at least one row and all four range columns.")
+    numeric_ranges = ranges[required].to_numpy(dtype=np.float64)
+    if not np.isfinite(numeric_ranges).all():
+        raise ValueError("Sampling ranges must be finite.")
+    if np.any(ranges.lambda_min_nm <= 0.0) or np.any(
+        ranges.lambda_max_nm < ranges.lambda_min_nm
+    ):
+        raise ValueError("Wavelength ranges must be positive and ordered.")
+    if np.any(ranges.power_min_w < 0.0) or np.any(
+        ranges.power_max_w < ranges.power_min_w
+    ):
+        raise ValueError("Power ranges must be non-negative and ordered.")
     dimensions = len(ranges) * 2
     if method == "Uniform random":
         unit = np.random.default_rng(seed).random((count, dimensions))
@@ -491,10 +559,17 @@ def run_batch(config: SolverConfig) -> None:
         upload = st.file_uploader("Pump table", type=["csv", "xlsx", "xls", "parquet"], key="batch_upload")
         local_path = st.text_input("Or local table path", "")
         if upload is not None:
-            frame = dataframe_from_upload(upload)
+            try:
+                frame = dataframe_from_upload(upload)
+            except Exception as exc:
+                st.error(f"Cannot read the pump table: {type(exc).__name__}: {exc}")
+                return
         elif local_path:
-            suffix = Path(local_path).suffix.lower()
-            frame = pd.read_csv(local_path) if suffix == ".csv" else pd.read_excel(local_path)
+            try:
+                frame = read_table(local_path)
+            except Exception as exc:
+                st.error(f"Cannot read the pump table: {type(exc).__name__}: {exc}")
+                return
     else:
         default_ranges = pd.DataFrame(
             {
@@ -510,13 +585,22 @@ def run_batch(config: SolverConfig) -> None:
         method = columns[1].selectbox("Sampling method", ["Latin hypercube", "Sobol", "Uniform random"])
         seed = columns[2].number_input("Random seed", min_value=0, value=2025, step=1)
         if st.button("Generate pump parameters"):
-            frame = random_design_frame(int(sample_count), ranges, method, int(seed))
-            st.session_state["generated_designs"] = frame
+            try:
+                frame = random_design_frame(int(sample_count), ranges, method, int(seed))
+                st.session_state["generated_designs"] = frame
+            except Exception as exc:
+                st.session_state.pop("generated_designs", None)
+                st.error(f"Cannot generate pump parameters: {type(exc).__name__}: {exc}")
+                return
         frame = st.session_state.get("generated_designs", frame)
     if frame is None:
         st.info("Upload a table or generate pump parameters to begin.")
         return
-    wavelength_columns, power_columns = infer_pump_columns(frame)
+    try:
+        wavelength_columns, power_columns = infer_pump_columns(frame)
+    except Exception as exc:
+        st.error(f"Invalid pump table: {type(exc).__name__}: {exc}")
+        return
     st.write(f"Detected {len(frame):,} samples and {len(wavelength_columns)} backward pumps.")
     st.dataframe(frame.head(50), width="stretch")
     controls = st.columns(4)
@@ -526,17 +610,21 @@ def run_batch(config: SolverConfig) -> None:
     estimate = len(frame) * 0.2 / max(int(workers) if workers else 1, 1)
     controls[3].metric("Rough CPU time estimate", f"{estimate:.1f} s")
     if st.button("Start batch solve", type="primary"):
-        with st.spinner("Batch calculation is running; keep this page open for long jobs..."):
-            result = solve_backward_batch(
-                config,
-                frame[wavelength_columns].to_numpy(float),
-                frame[power_columns].to_numpy(float),
-                backend=backend,
-                workers=int(workers),
-                batch_size=int(batch_size),
-            )
-        st.session_state["batch_result"] = result
-        st.session_state["batch_source"] = frame
+        try:
+            with st.spinner("Batch calculation is running; keep this page open for long jobs..."):
+                result = solve_backward_batch(
+                    config,
+                    frame[wavelength_columns].to_numpy(float),
+                    frame[power_columns].to_numpy(float),
+                    backend=backend,
+                    workers=int(workers),
+                    batch_size=int(batch_size),
+                )
+            st.session_state["batch_result"] = result
+            st.session_state["batch_source"] = frame
+        except Exception as exc:
+            st.session_state.pop("batch_result", None)
+            st.error(f"Batch solver stopped safely: {type(exc).__name__}: {exc}")
     result = st.session_state.get("batch_result")
     if result is not None:
         summary = result.summary()

@@ -27,8 +27,12 @@ def write_table(frame: pd.DataFrame, path: str | Path) -> None:
     suffix = path.suffix.lower()
     if suffix == ".csv":
         frame.to_csv(path, index=False)
-    elif suffix in {".xlsx", ".xls"}:
+    elif suffix == ".xlsx":
         frame.to_excel(path, index=False)
+    elif suffix == ".xls":
+        raise ValueError(
+            ".xls output is not supported; write .xlsx, .csv, .parquet, or .json."
+        )
     elif suffix == ".parquet":
         frame.to_parquet(path, index=False)
     elif suffix == ".json":

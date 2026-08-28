@@ -41,7 +41,7 @@ class RamanSolver:
             self.profiles,
             keff=self.config.fiber.keff,
         )
-        self._pump_off_power_w, self._baseline_stats = integrate_endpoint_numpy(
+        self._pump_off_power_w, self._pump_off_stats = integrate_endpoint_numpy(
             signal_bias,
             signal_matrix,
             self.signal_input_power_w,
@@ -169,7 +169,7 @@ class RamanSolver:
             if self.config.runtime.max_sample_seconds > 0.0
             else None
         )
-        original_backward_count = pumps.backward_count
+        input_backward_count = pumps.backward_count
         active_backward = pumps.backward_power_w > 0.0
         inactive_backward_count = int((~active_backward).sum())
         if inactive_backward_count:
@@ -242,7 +242,7 @@ class RamanSolver:
             fallback_used = False
             timed_out = False
 
-        expanded_launch = np.zeros(original_backward_count, dtype=np.float64)
+        expanded_launch = np.zeros(input_backward_count, dtype=np.float64)
         if backward_count:
             expanded_launch[active_backward] = launch_power
         if not converged and not self.config.runtime.return_best_on_failure:
@@ -261,7 +261,7 @@ class RamanSolver:
                 noise=None,
                 metadata={
                     "forward_pump_count": forward_count,
-                    "backward_pump_count": original_backward_count,
+                    "backward_pump_count": input_backward_count,
                     "inactive_backward_pump_count": inactive_backward_count,
                     "fiber_length_m": self.config.fiber.length_m,
                     "integrator_tolerance": self.config.integrator.tolerance,
@@ -334,7 +334,7 @@ class RamanSolver:
             noise=noise,
             metadata={
                 "forward_pump_count": forward_count,
-                "backward_pump_count": original_backward_count,
+                "backward_pump_count": input_backward_count,
                 "inactive_backward_pump_count": inactive_backward_count,
                 "fiber_length_m": self.config.fiber.length_m,
                 "integrator_tolerance": self.config.integrator.tolerance,

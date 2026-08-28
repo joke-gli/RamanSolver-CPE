@@ -29,9 +29,9 @@ def main() -> int:
     config = SolverConfig.from_file(ROOT / "configs" / "default.toml")
     solver = RamanSolver(config)
     pumps = PumpConfiguration.backward(EXAMPLE_WAVELENGTHS_NM, EXAMPLE_POWERS_W)
-    baseline = solver.solve(pumps)
+    deterministic = solver.solve(pumps)
     bias, matrix = solver._main_rate_system(pumps)
-    initial = np.concatenate((baseline.pump_launch_power_w, solver.signal_input_power_w))
+    initial = np.concatenate((deterministic.pump_launch_power_w, solver.signal_input_power_w))
     wavelength = np.concatenate((pumps.backward_wavelength_nm, solver.signal_wavelength_nm))
     noise_config = config.with_noise(
         calculate_ase=True,
@@ -52,7 +52,7 @@ def main() -> int:
             signal_start=pumps.backward_count,
             length_m=config.fiber.length_m,
             rayleigh_per_m=config.fiber.gamma,
-            signal_output_power_w=baseline.signal_output_power_w,
+            signal_output_power_w=deterministic.signal_output_power_w,
             pump_off_output_power_w=solver._pump_off_power_w,
             signal_input_power_w=solver.signal_input_power_w,
         )

@@ -12,6 +12,7 @@ from .batch import infer_pump_columns, solve_backward_batch
 from .config import SolverConfig, save_config_json
 from .io import parse_number_list, read_table, write_json, write_table
 from .models import PumpConfiguration
+from .profiles import convert_profile_file
 from .selfcheck import run_self_check
 from .solver import RamanSolver
 
@@ -76,7 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated: gain,ase,drs,nf. Defaults to the config file.",
     )
 
-    batch = sub.add_parser("batch", help="Generate gains for a CSV/XLSX/Parquet dataset")
+    batch = sub.add_parser(
+        "batch", help="Generate gains for a CSV/XLSX/Parquet/JSON dataset"
+    )
     _add_common(batch)
     batch.add_argument("--input", type=Path, required=True)
     batch.add_argument("--output", type=Path, required=True)
@@ -96,10 +99,33 @@ def build_parser() -> argparse.ArgumentParser:
 
     self_check = sub.add_parser(
         "self-check",
-        help="Run solver invariants without an external comparison file",
+        help="Run packaged solver invariants",
     )
     _add_common(self_check)
     self_check.add_argument("--output", type=Path, default=None)
+
+    convert = sub.add_parser(
+        "convert-profile",
+        help="Convert a physical profile to canonical solver units",
+    )
+    convert.add_argument("--kind", choices=("attenuation", "raman"), required=True)
+    convert.add_argument("--input", type=Path, required=True)
+    convert.add_argument("--output", type=Path, required=True)
+    convert.add_argument("--x-unit", required=True)
+    convert.add_argument("--y-unit", required=True)
+    convert.add_argument(
+        "--effective-area-m2",
+        type=float,
+        default=100.0e-12,
+        help="Required physical area when Raman gain is supplied in m/W.",
+    )
+    convert.add_argument(
+        "--variable",
+        default="",
+        help="MAT variable containing a two-column profile table.",
+    )
+    convert.add_argument("--x-variable", default="", help="MAT x-axis vector name.")
+    convert.add_argument("--y-variable", default="", help="MAT y-axis vector name.")
 
     gui = sub.add_parser("gui", help="Launch the Streamlit interface")
     gui.add_argument("--port", type=int, default=8501)
@@ -172,6 +198,22 @@ def command_self_check(args: argparse.Namespace) -> int:
     return 0 if payload["passed"] else 2
 
 
+def command_convert_profile(args: argparse.Namespace) -> int:
+    payload = convert_profile_file(
+        args.input,
+        args.output,
+        kind=args.kind,
+        x_unit=args.x_unit,
+        y_unit=args.y_unit,
+        effective_area_m2=args.effective_area_m2,
+        variable=args.variable,
+        x_variable=args.x_variable,
+        y_variable=args.y_variable,
+    )
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def command_gui(args: argparse.Namespace) -> int:
     command = [
         sys.executable,
@@ -214,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         "batch": command_batch,
         "config": command_config,
         "self-check": command_self_check,
+        "convert-profile": command_convert_profile,
         "gui": command_gui,
         "serve": command_serve,
     }

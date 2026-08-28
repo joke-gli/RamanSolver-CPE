@@ -2,6 +2,7 @@
 
 from .config import NoiseConfig, SolverConfig
 from .models import NoiseResult, PumpConfiguration, SimulationResult
+from .profiles import convert_profile_file
 from .solver import RamanSolver
 
 __all__ = [
@@ -11,5 +12,6 @@ __all__ = [
     "RamanSolver",
     "SimulationResult",
     "SolverConfig",
+    "convert_profile_file",
 ]
-__version__ = "0.4.0"
+__version__ = "0.5.0"

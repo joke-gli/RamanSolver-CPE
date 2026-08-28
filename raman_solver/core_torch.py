@@ -121,7 +121,7 @@ def integrate_endpoint_torch(
     *,
     error_start: int = 0,
 ):
-    """Batched nrk1-compatible integration with independent adaptive steps."""
+    """Batched adaptive multiplicative RKF integration with independent steps."""
     module = require_torch()
     power = initial_power.clone()
     batch = len(power)
@@ -265,6 +265,7 @@ class TorchBatchSolver:
         self.device = resolve_device(config.runtime.device)
         self.dtype = resolve_dtype(config.runtime.dtype)
         loaded = PhysicalProfiles.load(config)
+        self.loaded_profiles = loaded
         self.profiles = {
             "attenuation_x": module.as_tensor(loaded.attenuation_wavelength_nm, dtype=self.dtype, device=self.device).contiguous(),
             "attenuation_y": module.as_tensor(loaded.attenuation_db_per_km, dtype=self.dtype, device=self.device).contiguous(),
@@ -288,7 +289,7 @@ class TorchBatchSolver:
         bias, matrix = build_rate_system_torch(
             signal_wavelength, signal_direction, self.profiles, keff=config.fiber.keff
         )
-        baseline, _ = integrate_endpoint_torch(
+        pump_off_endpoint, _ = integrate_endpoint_torch(
             bias,
             matrix,
             self.signal_input[None, :],
@@ -296,7 +297,7 @@ class TorchBatchSolver:
             config.integrator,
             error_start=0,
         )
-        self.pump_off = baseline[0]
+        self.pump_off = pump_off_endpoint[0]
 
     def _integrate_main_candidates(self, bias, matrix, candidate_launch, signal_start: int):
         batch, candidates, pump_count = candidate_launch.shape
@@ -321,17 +322,33 @@ class TorchBatchSolver:
     def solve_backward_batch(self, wavelength_nm: np.ndarray, power_w: np.ndarray) -> TorchBatchResult:
         module = require_torch()
         started = time.perf_counter()
-        wavelength = module.as_tensor(wavelength_nm, dtype=self.dtype, device=self.device)
-        target_power = module.as_tensor(power_w, dtype=self.dtype, device=self.device)
-        if wavelength.ndim != 2 or target_power.shape != wavelength.shape:
+        wavelength_values = np.asarray(wavelength_nm, dtype=np.float64)
+        power_values = np.asarray(power_w, dtype=np.float64)
+        if wavelength_values.ndim != 2 or power_values.shape != wavelength_values.shape:
             raise ValueError("wavelength_nm and power_w must be equally shaped [batch, pumps] arrays.")
+        if wavelength_values.shape[0] == 0 or wavelength_values.shape[1] == 0:
+            raise ValueError("Torch batch input must contain at least one sample and one pump.")
+        if not np.isfinite(wavelength_values).all() or not np.isfinite(power_values).all():
+            raise ValueError("Torch batch input contains NaN or infinite values.")
+        if np.any(wavelength_values <= 0.0) or np.any(power_values < 0.0):
+            raise ValueError("Wavelengths must be positive and powers non-negative.")
+        combined_wavelengths = np.concatenate(
+            (wavelength_values.reshape(-1), self.signal_wavelength.detach().cpu().numpy())
+        )
+        self.loaded_profiles.attenuation_per_m(combined_wavelengths)
+        wavelength = module.as_tensor(
+            wavelength_values, dtype=self.dtype, device=self.device
+        )
+        target_power = module.as_tensor(
+            power_values, dtype=self.dtype, device=self.device
+        )
         batch, pump_count = wavelength.shape
         frequency = SPEED_OF_LIGHT_NM_HZ / wavelength
         order = module.argsort(frequency, dim=1, descending=True, stable=True)
         wavelength = module.gather(wavelength, 1, order)
         target_power = module.gather(target_power, 1, order)
 
-        # Pump-only pseudo maximum, equivalent to nrk1(..., signals=[]).
+        # Pump-only propagation supplies an upper scale for bounded shooting.
         backward_direction = module.ones_like(wavelength)
         backward_bias, backward_matrix = build_rate_system_torch(
             wavelength, backward_direction, self.profiles, keff=self.config.fiber.keff

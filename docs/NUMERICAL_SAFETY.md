@@ -72,7 +72,7 @@ Run the development checks and deterministic stress generator with
 
 ~~~bash
 python -m unittest discover -s tests -v
-python tests/stability_benchmark.py --samples 64 --workers 4
+python tests/robustness_benchmark.py --samples 64 --workers 4
 ~~~
 
 Actual CUDA behavior still depends on the target GPU, driver, and PyTorch

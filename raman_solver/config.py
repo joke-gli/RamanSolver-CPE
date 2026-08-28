@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import math
 import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .units import normalize_profile_unit
 
 
 @dataclass(frozen=True)
@@ -12,10 +15,17 @@ class ProfileConfig:
     attenuation_file: str
     raman_gain_file: str
     raman_cutoff_hz: float = 3.505e13
-    attenuation_x_scale: float = 1.0
-    attenuation_y_scale: float = 1.0
-    raman_frequency_scale: float = 1.0
-    raman_gain_scale: float = 1.0
+    attenuation_wavelength_unit: str = "nm"
+    attenuation_value_unit: str = "db/km"
+    raman_frequency_unit: str = "hz"
+    raman_gain_unit: str = "1/(w*m)"
+    attenuation_mat_variable: str = ""
+    attenuation_mat_x_variable: str = ""
+    attenuation_mat_y_variable: str = ""
+    raman_mat_variable: str = ""
+    raman_mat_x_variable: str = ""
+    raman_mat_y_variable: str = ""
+    allow_profile_extrapolation: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,15 +129,66 @@ class SolverConfig:
 
     @classmethod
     def from_mapping(cls, payload: dict[str, Any], *, base_dir: Path | None = None) -> SolverConfig:
+        if not isinstance(payload, dict):
+            raise TypeError("Solver configuration must be a mapping of sections.")
+        for section in (
+            "profiles",
+            "signal",
+            "fiber",
+            "noise",
+            "integrator",
+            "shooting",
+            "runtime",
+        ):
+            if section in payload and not isinstance(payload[section], dict):
+                raise TypeError(f"Configuration section {section!r} must be a mapping.")
         base_dir = (base_dir or Path.cwd()).resolve()
         profile_values = dict(payload.get("profiles", {}))
+        required_profile_fields = (
+            "attenuation_file",
+            "raman_gain_file",
+            "attenuation_wavelength_unit",
+            "attenuation_value_unit",
+            "raman_frequency_unit",
+            "raman_gain_unit",
+        )
+        missing_profile_fields = [
+            key for key in required_profile_fields if key not in profile_values
+        ]
+        if missing_profile_fields:
+            names = ", ".join(f"profiles.{key}" for key in missing_profile_fields)
+            raise ValueError(f"Missing required profile fields: {names}.")
         for key in ("attenuation_file", "raman_gain_file"):
-            if key not in profile_values:
-                raise ValueError(f"Missing profiles.{key} in solver configuration.")
             path = Path(profile_values[key])
             if not path.is_absolute():
                 path = base_dir / path
             profile_values[key] = str(path.resolve())
+        for key, category in (
+            ("attenuation_wavelength_unit", "attenuation_wavelength"),
+            ("attenuation_value_unit", "attenuation_value"),
+            ("raman_frequency_unit", "raman_frequency"),
+            ("raman_gain_unit", "raman_gain"),
+        ):
+            if key in profile_values:
+                profile_values[key] = normalize_profile_unit(
+                    category, profile_values[key]
+                )
+        for key in (
+            "attenuation_mat_variable",
+            "attenuation_mat_x_variable",
+            "attenuation_mat_y_variable",
+            "raman_mat_variable",
+            "raman_mat_x_variable",
+            "raman_mat_y_variable",
+        ):
+            if key in profile_values:
+                if not isinstance(profile_values[key], str):
+                    raise TypeError(f"profiles.{key} must be a string.")
+                profile_values[key] = profile_values[key].strip()
+        if "allow_profile_extrapolation" in profile_values and not isinstance(
+            profile_values["allow_profile_extrapolation"], bool
+        ):
+            raise TypeError("profiles.allow_profile_extrapolation must be true or false.")
         config = cls(
             profiles=ProfileConfig(**profile_values),
             signal=SignalConfig(**payload.get("signal", {})),
@@ -181,17 +242,89 @@ class SolverConfig:
         ):
             if not Path(raw_path).is_file():
                 raise FileNotFoundError(f"{name} does not exist: {raw_path}")
+        for unit, category in (
+            (self.profiles.attenuation_wavelength_unit, "attenuation_wavelength"),
+            (self.profiles.attenuation_value_unit, "attenuation_value"),
+            (self.profiles.raman_frequency_unit, "raman_frequency"),
+            (self.profiles.raman_gain_unit, "raman_gain"),
+        ):
+            normalize_profile_unit(category, unit)
+        if not math.isfinite(self.profiles.raman_cutoff_hz) or self.profiles.raman_cutoff_hz <= 0:
+            raise ValueError("profiles.raman_cutoff_hz must be finite and positive.")
+        for label, path, table, x_variable, y_variable in (
+            (
+                "attenuation",
+                self.profiles.attenuation_file,
+                self.profiles.attenuation_mat_variable,
+                self.profiles.attenuation_mat_x_variable,
+                self.profiles.attenuation_mat_y_variable,
+            ),
+            (
+                "raman",
+                self.profiles.raman_gain_file,
+                self.profiles.raman_mat_variable,
+                self.profiles.raman_mat_x_variable,
+                self.profiles.raman_mat_y_variable,
+            ),
+        ):
+            if table and (x_variable or y_variable):
+                raise ValueError(
+                    f"Select either profiles.{label}_mat_variable or the x/y variable pair, not both."
+                )
+            if bool(x_variable) != bool(y_variable):
+                raise ValueError(
+                    f"profiles.{label}_mat_x_variable and {label}_mat_y_variable must be set together."
+                )
+            if (table or x_variable or y_variable) and Path(path).suffix.lower() != ".mat":
+                raise ValueError(
+                    f"MAT variable selectors require a .mat {label} profile file."
+                )
         if self.signal.count < 1:
             raise ValueError("signal.count must be positive.")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.signal.wavelength_start_nm,
+                self.signal.wavelength_stop_nm,
+                self.signal.input_power_w,
+            )
+        ):
+            raise ValueError("Signal parameters must be finite.")
+        if self.signal.wavelength_start_nm <= 0 or self.signal.wavelength_stop_nm <= 0:
+            raise ValueError("Signal wavelengths must be positive.")
         if self.signal.wavelength_stop_nm < self.signal.wavelength_start_nm:
             raise ValueError("Signal wavelength range is reversed.")
-        if self.fiber.length_m <= 0 or self.fiber.keff <= 0:
-            raise ValueError("Fiber length and keff must be positive.")
+        if self.signal.input_power_w < 0:
+            raise ValueError("signal.input_power_w cannot be negative.")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.fiber.length_m,
+                self.fiber.keff,
+                self.fiber.gamma,
+                self.fiber.aeff_m2,
+            )
+        ):
+            raise ValueError("Fiber parameters must be finite.")
+        if self.fiber.length_m <= 0 or self.fiber.keff <= 0 or self.fiber.aeff_m2 <= 0:
+            raise ValueError("Fiber length, keff, and effective area must be positive.")
         if self.fiber.gamma < 0:
             raise ValueError("fiber.gamma (Rayleigh backscatter coefficient) cannot be negative.")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.noise.temperature_k,
+                self.noise.reference_bandwidth_nm,
+                self.noise.reference_bandwidth_hz,
+                self.noise.spatial_step_m,
+            )
+        ):
+            raise ValueError("Noise parameters must be finite.")
         if self.noise.temperature_k <= 0:
             raise ValueError("noise.temperature_k must be positive.")
-        if self.noise.reference_bandwidth_nm <= 0 and self.noise.reference_bandwidth_hz <= 0:
+        if self.noise.reference_bandwidth_nm < 0:
+            raise ValueError("noise.reference_bandwidth_nm cannot be negative.")
+        if self.noise.reference_bandwidth_nm == 0 and self.noise.reference_bandwidth_hz == 0:
             raise ValueError("Select a positive noise reference bandwidth.")
         if self.noise.reference_bandwidth_hz < 0:
             raise ValueError("noise.reference_bandwidth_hz cannot be negative.")
@@ -203,16 +336,55 @@ class SolverConfig:
             raise ValueError(
                 "noise.nf_reference must be 'raman_on_off' or 'span_input'."
             )
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.integrator.initial_step_m,
+                self.integrator.minimum_step_m,
+                self.integrator.tolerance,
+                self.integrator.safety,
+                self.integrator.error_exponent,
+            )
+        ):
+            raise ValueError("Integrator parameters must be finite.")
         if self.integrator.initial_step_m <= 0 or self.integrator.minimum_step_m <= 0:
             raise ValueError("Integrator step sizes must be positive.")
+        if self.integrator.minimum_step_m > self.integrator.initial_step_m:
+            raise ValueError(
+                "integrator.minimum_step_m cannot exceed integrator.initial_step_m."
+            )
         if (
             self.integrator.tolerance <= 0
             or self.integrator.max_steps < 1
             or self.integrator.max_rejected_steps < 1
         ):
             raise ValueError("Integrator tolerance and max_steps are invalid.")
+        if not 0.0 < self.integrator.safety <= 1.0 or self.integrator.error_exponent <= 0:
+            raise ValueError(
+                "Integrator safety must be in (0, 1] and error exponent must be positive."
+            )
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.shooting.tolerance,
+                self.shooting.finite_difference_relative_step,
+                self.shooting.minimum_initial_scale,
+                self.shooting.minimum_delta,
+                self.shooting.primary_evaluation_fraction,
+                self.shooting.minimum_relative_improvement,
+            )
+        ):
+            raise ValueError("Shooting parameters must be finite.")
         if self.shooting.tolerance <= 0 or self.shooting.max_iterations < 1:
             raise ValueError("Shooting tolerance and max_iterations are invalid.")
+        if self.shooting.finite_difference_relative_step <= 0:
+            raise ValueError("shooting.finite_difference_relative_step must be positive.")
+        if not 0.0 < self.shooting.minimum_initial_scale < 1.0:
+            raise ValueError("shooting.minimum_initial_scale must be in (0, 1).")
+        if self.shooting.minimum_delta <= 0:
+            raise ValueError("shooting.minimum_delta must be positive.")
+        if self.shooting.max_restarts < 1 or self.shooting.max_line_search < 1:
+            raise ValueError("Shooting restart and line-search limits must be positive.")
         if self.shooting.max_function_evaluations < 1:
             raise ValueError("shooting.max_function_evaluations must be positive.")
         if not 0.0 < self.shooting.primary_evaluation_fraction <= 1.0:
@@ -221,8 +393,14 @@ class SolverConfig:
             raise ValueError("Robust shooting restart and continuation limits must be positive.")
         if self.shooting.stagnation_iterations < 1:
             raise ValueError("shooting.stagnation_iterations must be positive.")
-        if self.runtime.max_sample_seconds < 0:
+        if self.shooting.minimum_relative_improvement < 0:
+            raise ValueError("shooting.minimum_relative_improvement cannot be negative.")
+        if not math.isfinite(self.runtime.max_sample_seconds) or self.runtime.max_sample_seconds < 0:
             raise ValueError("runtime.max_sample_seconds cannot be negative.")
+        if self.runtime.batch_size < 1 or self.runtime.workers < 0:
+            raise ValueError("runtime.batch_size must be positive and workers non-negative.")
+        if not self.runtime.device.strip():
+            raise ValueError("runtime.device cannot be blank.")
         if self.runtime.backend not in {"numpy", "torch", "cuda", "cpu"}:
             raise ValueError(f"Unsupported backend: {self.runtime.backend}")
         if self.runtime.dtype not in {"float64", "float32"}:

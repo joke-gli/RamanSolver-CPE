@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+from scipy.io import savemat
 
 from raman_solver import RamanSolver, SolverConfig
+from raman_solver.batch import infer_pump_columns
 from raman_solver.config import FiberConfig, SignalConfig
 from raman_solver.core_numpy import shoot_backward_numpy
 from raman_solver.core_torch import TorchBatchSolver, torch
 from raman_solver.models import IntegrationStats
 from raman_solver.noise import solve_bidirectional_ase_numpy, solve_double_rayleigh_numpy
+from raman_solver.profiles import convert_profile_file, load_numeric_profile
 from raman_solver.selfcheck import (
     EXAMPLE_POWERS_W,
     EXAMPLE_WAVELENGTHS_NM,
@@ -74,23 +79,161 @@ class RamanSolverTests(unittest.TestCase):
         for name, checksum in expected.items():
             canonical_bytes = (data_dir / name).read_bytes().replace(b"\r\n", b"\n")
             self.assertEqual(hashlib.sha256(canonical_bytes).hexdigest(), checksum)
-        provenance = (data_dir / "README.md").read_text(encoding="utf-8")
-        self.assertIn("VPI parameter file", provenance)
-        self.assertIn("not claimed to be independent measurements", provenance)
+        parameter_source = (data_dir / "README.md").read_text(encoding="utf-8")
+        self.assertIn("VPI parameter file", parameter_source)
+        self.assertIn("wavelength in nm", parameter_source)
+
+    def test_mat_table_and_vector_loading(self) -> None:
+        table = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            table_path = directory_path / "table.mat"
+            vectors_path = directory_path / "vectors.mat"
+            transposed_path = directory_path / "transposed.mat"
+            savemat(table_path, {"profile": table})
+            savemat(vectors_path, {"axis": table[:, 0], "values": table[:, 1]})
+            savemat(transposed_path, {"profile": table.T})
+            np.testing.assert_array_equal(
+                load_numeric_profile(table_path, variable="profile"), table
+            )
+            np.testing.assert_array_equal(
+                load_numeric_profile(
+                    vectors_path, x_variable="axis", y_variable="values"
+                ),
+                table,
+            )
+            np.testing.assert_array_equal(load_numeric_profile(transposed_path), table)
+
+    def test_ambiguous_mat_profile_requires_a_variable_selector(self) -> None:
+        table = np.array([[1.0, 2.0], [3.0, 4.0]])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ambiguous.mat"
+            savemat(path, {"first": table, "second": table + 1.0})
+            with self.assertRaisesRegex(ValueError, "exactly one two-column"):
+                load_numeric_profile(path)
+
+    def test_mat_units_preserve_solver_results(self) -> None:
+        attenuation = np.loadtxt(self.config.profiles.attenuation_file)
+        raman = np.loadtxt(self.config.profiles.raman_gain_file)
+        gain_only = RamanSolver(self.config).solve_backward(self.wavelength, self.power)
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            attenuation_path = directory_path / "attenuation.mat"
+            raman_path = directory_path / "raman.mat"
+            attenuation_per_m = attenuation[:, 1] * np.log(10.0) / (10.0 * 1000.0)
+            savemat(
+                attenuation_path,
+                {"attenuation": np.column_stack((attenuation[:, 0] / 1000.0, attenuation_per_m))},
+            )
+            savemat(
+                raman_path,
+                {
+                    "shift_thz": raman[:, 0] / 1.0e12,
+                    "gain_m_per_w": raman[:, 1] * self.config.fiber.aeff_m2,
+                },
+            )
+            payload = self.config.to_dict()
+            payload["profiles"].update(
+                {
+                    "attenuation_file": str(attenuation_path),
+                    "attenuation_wavelength_unit": "um",
+                    "attenuation_value_unit": "1/m",
+                    "attenuation_mat_variable": "attenuation",
+                    "raman_gain_file": str(raman_path),
+                    "raman_frequency_unit": "thz",
+                    "raman_gain_unit": "m/w",
+                    "raman_mat_x_variable": "shift_thz",
+                    "raman_mat_y_variable": "gain_m_per_w",
+                }
+            )
+            adapted = RamanSolver(SolverConfig.from_mapping(payload)).solve_backward(
+                self.wavelength, self.power
+            )
+            self.assertTrue(adapted.converged)
+            np.testing.assert_allclose(
+                adapted.gain_db, gain_only.gain_db, rtol=0.0, atol=2.0e-13
+            )
+            np.testing.assert_allclose(
+                adapted.pump_launch_power_w,
+                gain_only.pump_launch_power_w,
+                rtol=0.0,
+                atol=2.0e-13,
+            )
+            self.assertLessEqual(
+                abs(adapted.shooting_error - gain_only.shooting_error), 2.0e-13
+            )
+
+    def test_profile_converter_writes_canonical_units(self) -> None:
+        table = np.array([[1.0, 2.0e-5], [1.5, 3.0e-5]])
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            source = directory_path / "attenuation.mat"
+            output = directory_path / "attenuation.csv"
+            savemat(source, {"profile": table})
+            summary = convert_profile_file(
+                source,
+                output,
+                kind="attenuation",
+                x_unit="um",
+                y_unit="1/m",
+                variable="profile",
+            )
+            converted = np.loadtxt(output, delimiter=",")
+            np.testing.assert_allclose(converted[:, 0], [1000.0, 1500.0])
+            np.testing.assert_allclose(
+                converted[:, 1], table[:, 1] * 1000.0 * 10.0 / np.log(10.0)
+            )
+            self.assertEqual(summary["x_unit"], "nm")
+            self.assertEqual(summary["y_unit"], "db/km")
+
+    def test_profile_converter_rejects_nonphysical_order(self) -> None:
+        table = np.array([[1.5, 2.0e-5], [1.0, 3.0e-5]])
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "attenuation.mat"
+            output = Path(directory) / "attenuation.csv"
+            savemat(source, {"profile": table})
+            with self.assertRaisesRegex(ValueError, "strictly increasing"):
+                convert_profile_file(
+                    source,
+                    output,
+                    kind="attenuation",
+                    x_unit="um",
+                    y_unit="1/m",
+                    variable="profile",
+                )
+
+    def test_incorrect_profile_unit_fails_at_range_contract(self) -> None:
+        payload = self.config.to_dict()
+        payload["profiles"]["attenuation_wavelength_unit"] = "m"
+        config = SolverConfig.from_mapping(payload)
+        with self.assertRaisesRegex(ValueError, "declared units"):
+            RamanSolver(config)
+
+        payload = self.config.to_dict()
+        payload["profiles"]["raman_frequency_unit"] = "thz"
+        config = SolverConfig.from_mapping(payload)
+        with self.assertRaisesRegex(ValueError, "frequency shifts"):
+            RamanSolver(config)
+
+    def test_profile_units_are_required_in_mapping_configs(self) -> None:
+        payload = self.config.to_dict()
+        del payload["profiles"]["raman_gain_unit"]
+        with self.assertRaisesRegex(ValueError, "profiles.raman_gain_unit"):
+            SolverConfig.from_mapping(payload)
 
     def test_optional_noise_does_not_change_gain_or_shooting(self) -> None:
         solver = RamanSolver(self.config)
-        baseline = solver.solve_backward(self.wavelength, self.power)
+        gain_only = solver.solve_backward(self.wavelength, self.power)
         result = solver.solve_backward(
             self.wavelength,
             self.power,
             calculations=["gain", "ase", "drs", "nf"],
         )
-        self.assertTrue(np.array_equal(result.gain_db, baseline.gain_db))
+        self.assertTrue(np.array_equal(result.gain_db, gain_only.gain_db))
         self.assertTrue(
-            np.array_equal(result.pump_launch_power_w, baseline.pump_launch_power_w)
+            np.array_equal(result.pump_launch_power_w, gain_only.pump_launch_power_w)
         )
-        self.assertEqual(result.shooting_error, baseline.shooting_error)
+        self.assertEqual(result.shooting_error, gain_only.shooting_error)
         self.assertIsNotNone(result.noise)
         noise = result.noise
         self.assertTrue(np.isfinite(noise.ase_forward_psd_w_per_hz).all())
@@ -205,6 +348,36 @@ class RamanSolverTests(unittest.TestCase):
         np.testing.assert_array_equal(
             result.pump_launch_power_w[0], direct.pump_launch_power_w
         )
+
+    def test_batch_rejects_invalid_work_controls_and_pump_columns(self) -> None:
+        solver = RamanSolver(self.config)
+        with self.assertRaisesRegex(ValueError, "workers"):
+            solver.solve_batch(
+                self.wavelength[None, :],
+                self.power[None, :],
+                backend="numpy",
+                workers=-1,
+            )
+        with self.assertRaisesRegex(ValueError, "batch_size"):
+            solver.solve_batch(
+                self.wavelength[None, :],
+                self.power[None, :],
+                backend="numpy",
+                batch_size=0,
+            )
+        with self.assertRaisesRegex(ValueError, "matching power"):
+            infer_pump_columns(pd.DataFrame({"lambda1": [1450.0], "power2": [0.2]}))
+        with self.assertRaisesRegex(ValueError, "consecutive"):
+            infer_pump_columns(
+                pd.DataFrame(
+                    {
+                        "lambda1": [1450.0],
+                        "power1": [0.2],
+                        "lambda3": [1470.0],
+                        "power3": [0.1],
+                    }
+                )
+            )
 
     def test_serial_batch_optional_noise_columns(self) -> None:
         solver = RamanSolver(self.config)

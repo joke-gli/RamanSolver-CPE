@@ -1,7 +1,6 @@
 include LICENSE
 include NOTICE
 include README.md
-include CHANGELOG.md
 include CITATION.cff
 include CONTRIBUTING.md
 include SECURITY.md

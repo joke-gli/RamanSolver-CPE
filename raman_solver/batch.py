@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -246,6 +247,10 @@ def solve_backward_batch(
         raise ValueError("Batch input contains NaN or infinite values.")
     if np.any(wavelengths <= 0) or np.any(powers < 0):
         raise ValueError("Wavelengths must be positive and powers non-negative.")
+    if workers is not None and workers < 0:
+        raise ValueError("workers must be non-negative; use 0 for automatic selection.")
+    if batch_size is not None and batch_size < 1:
+        raise ValueError("batch_size must be positive.")
     backend = (backend or config.runtime.backend).lower()
     started = time.perf_counter()
 
@@ -448,13 +453,25 @@ def solve_backward_batch(
 
 
 def infer_pump_columns(frame: pd.DataFrame) -> tuple[list[str], list[str]]:
-    wavelengths = []
-    powers = []
-    index = 1
-    while f"lambda{index}" in frame.columns and f"power{index}" in frame.columns:
-        wavelengths.append(f"lambda{index}")
-        powers.append(f"power{index}")
-        index += 1
-    if not wavelengths:
+    wavelength_indices = {
+        int(match.group(1))
+        for column in frame.columns
+        if (match := re.fullmatch(r"lambda([1-9]\d*)", str(column)))
+    }
+    power_indices = {
+        int(match.group(1))
+        for column in frame.columns
+        if (match := re.fullmatch(r"power([1-9]\d*)", str(column)))
+    }
+    if not wavelength_indices and not power_indices:
         raise ValueError("Input must contain lambda1..lambdaN and power1..powerN columns.")
+    if wavelength_indices != power_indices:
+        raise ValueError(
+            "Every lambdaN column must have exactly one matching powerN column."
+        )
+    expected = set(range(1, max(wavelength_indices) + 1))
+    if wavelength_indices != expected:
+        raise ValueError("Pump columns must be consecutive from lambda1/power1.")
+    wavelengths = [f"lambda{index}" for index in sorted(wavelength_indices)]
+    powers = [f"power{index}" for index in sorted(power_indices)]
     return wavelengths, powers

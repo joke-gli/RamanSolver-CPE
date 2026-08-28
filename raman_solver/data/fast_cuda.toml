@@ -1,15 +1,21 @@
-# The bundled default fiber values and physical profiles were transcribed from
-# the VPI parameter file used by the original project. The VPI file is not
-# distributed. See the package data README and repository NOTICE.
+# The bundled fiber values and profiles are sourced from a VPI parameter file.
+# Units below are mandatory input declarations. See the package data README.
 
 [profiles]
 attenuation_file = "Attenuation1.dat"
 raman_gain_file = "RamanGain(1500).dat"
 raman_cutoff_hz = 3.505e13
-attenuation_x_scale = 1.0
-attenuation_y_scale = 1.0
-raman_frequency_scale = 1.0
-raman_gain_scale = 1.0
+attenuation_wavelength_unit = "nm"
+attenuation_value_unit = "db/km"
+raman_frequency_unit = "hz"
+raman_gain_unit = "1/(w*m)"
+attenuation_mat_variable = ""
+attenuation_mat_x_variable = ""
+attenuation_mat_y_variable = ""
+raman_mat_variable = ""
+raman_mat_x_variable = ""
+raman_mat_y_variable = ""
+allow_profile_extrapolation = false
 
 [signal]
 wavelength_start_nm = 1523.6

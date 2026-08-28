@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "raman-solve-fast"
-version = "0.4.0"
+version = "0.5.0"
 description = "A stable Raman-amplifier gain, ASE, DRS, and noise-figure solver"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -42,7 +42,7 @@ gui = [
   "pyarrow>=14",
 ]
 api = ["fastapi>=0.115", "uvicorn>=0.32"]
-dev = ["build>=1.2", "pytest>=8.0", "ruff>=0.12", "twine>=6.0"]
+dev = ["build>=1.2", "httpx>=0.27", "pytest>=8.0", "ruff>=0.12", "twine>=6.0"]
 
 [project.urls]
 Homepage = "https://github.com/joke-gli/RamanSolver-CPE"

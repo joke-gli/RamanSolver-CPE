@@ -32,9 +32,9 @@ with a fabricated numerical value.
 
 Only contribute parameter files that you have the right to redistribute. Add
 their source, units, conversion rules, license status, and SHA-256 checksum to
-`docs/PARAMETER_PROVENANCE.md`. Do not commit proprietary VPI project files.
+`docs/PHYSICAL_PARAMETERS.md`. Do not commit proprietary VPI project files.
 
 ## Pull requests
 
-Keep changes focused, add or update tests, update the changelog when behavior
-changes, and use English for public code, comments, documentation, and UI text.
+Keep changes focused, add or update tests, and use English for public code,
+comments, documentation, and UI text.
