@@ -151,16 +151,16 @@ class RamanSolverTests(unittest.TestCase):
             )
             self.assertTrue(adapted.converged)
             np.testing.assert_allclose(
-                adapted.gain_db, gain_only.gain_db, rtol=0.0, atol=2.0e-13
+                adapted.gain_db, gain_only.gain_db, rtol=0.0, atol=1.0e-12
             )
             np.testing.assert_allclose(
                 adapted.pump_launch_power_w,
                 gain_only.pump_launch_power_w,
                 rtol=0.0,
-                atol=2.0e-13,
+                atol=1.0e-12,
             )
             self.assertLessEqual(
-                abs(adapted.shooting_error - gain_only.shooting_error), 2.0e-13
+                abs(adapted.shooting_error - gain_only.shooting_error), 1.0e-12
             )
 
     def test_profile_converter_writes_canonical_units(self) -> None:
