@@ -1,0 +1,74 @@
+# The bundled default fiber values and physical profiles were transcribed from
+# the VPI parameter file used by the original project. The VPI file is not
+# distributed. See docs/PARAMETER_PROVENANCE.md and NOTICE.
+
+[profiles]
+attenuation_file = "../raman_solver/data/Attenuation1.dat"
+raman_gain_file = "../raman_solver/data/RamanGain(1500).dat"
+raman_cutoff_hz = 3.505e13
+attenuation_variable = ""
+raman_gain_variable = ""
+attenuation_x_scale = 1.0
+attenuation_y_scale = 1.0
+raman_frequency_scale = 1.0
+raman_gain_scale = 1.0
+
+[signal]
+wavelength_start_nm = 1523.6
+wavelength_stop_nm = 1626.8
+count = 87
+input_power_w = 1.0e-4
+
+[fiber]
+length_m = 80000.0
+keff = 2.0
+gamma = 7.0e-8
+aeff_m2 = 1.0e-10
+
+[noise]
+calculate_ase = false
+calculate_drs = false
+calculate_nf = false
+temperature_k = 300.0
+reference_bandwidth_nm = 0.1
+reference_bandwidth_hz = 0.0
+spatial_step_m = 1000.0
+max_spatial_steps = 10000
+polarization_modes = 2
+include_rayleigh_in_ase = true
+nf_reference = "raman_on_off"
+
+[integrator]
+initial_step_m = 5000.0
+minimum_step_m = 1000.0
+tolerance = 1.0e-9
+max_steps = 10000
+max_rejected_steps = 4096
+safety = 0.84
+error_exponent = 0.125
+
+[shooting]
+tolerance = 1.0e-4
+max_iterations = 50
+finite_difference_relative_step = 1.0e-2
+minimum_initial_scale = 1.0e-5
+minimum_delta = 1.0e-60
+max_restarts = 24
+max_line_search = 64
+robust_fallback = true
+max_function_evaluations = 1024
+legacy_evaluation_fraction = 0.75
+robust_restarts = 4
+continuation_steps = 4
+stagnation_iterations = 50
+minimum_relative_improvement = 1.0e-8
+
+[runtime]
+backend = "numpy"
+dtype = "float64"
+device = "auto"
+batch_size = 256
+workers = 0
+max_sample_seconds = 5.0
+fail_fast = false
+return_best_on_failure = false

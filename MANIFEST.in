@@ -1,0 +1,17 @@
+include LICENSE
+include NOTICE
+include README.md
+include CHANGELOG.md
+include CITATION.cff
+include CONTRIBUTING.md
+include SECURITY.md
+include requirements.txt
+include requirements-dev.txt
+include run_batch_example.ps1
+include run_gui.bat
+include run_gui.ps1
+recursive-include configs *.toml
+recursive-include docs *.md
+recursive-include examples *.csv *.py
+recursive-include raman_solver/data *.dat *.json *.md *.toml
+recursive-include tests *.json *.py

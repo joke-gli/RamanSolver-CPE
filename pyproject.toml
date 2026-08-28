@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raman-solve-fast"
+version = "0.3.0"
+description = "A stable Raman-amplifier gain, ASE, DRS, and noise-figure solver"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "joke-gli" }]
+keywords = ["raman-amplifier", "fiber-optics", "ase", "double-rayleigh-scattering", "cuda"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "pandas>=2.1",
+  "threadpoolctl>=3.5",
+]
+
+[project.optional-dependencies]
+torch = ["torch>=2.2"]
+io = ["openpyxl>=3.1", "xlrd>=2.0", "pyyaml>=6.0", "pyarrow>=14"]
+gui = [
+  "streamlit>=1.40",
+  "plotly>=5.24",
+  "openpyxl>=3.1",
+  "xlrd>=2.0",
+  "pyyaml>=6.0",
+  "pyarrow>=14",
+]
+api = ["fastapi>=0.115", "uvicorn>=0.32"]
+dev = ["build>=1.2", "pytest>=8.0", "ruff>=0.12", "twine>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/joke-gli/RamanSolver-CPE"
+Documentation = "https://github.com/joke-gli/RamanSolver-CPE#readme"
+Issues = "https://github.com/joke-gli/RamanSolver-CPE/issues"
+Source = "https://github.com/joke-gli/RamanSolver-CPE"
+
+[project.scripts]
+raman-solve = "raman_solver.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["raman_solver*"]
+
+[tool.setuptools.package-data]
+raman_solver = ["data/*.dat", "data/*.json", "data/*.md", "data/*.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501"]

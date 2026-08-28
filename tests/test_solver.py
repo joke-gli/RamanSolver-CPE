@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+
+from raman_solver import RamanSolver, SolverConfig
+from raman_solver.config import FiberConfig, SignalConfig
+from raman_solver.core_numpy import shoot_backward_numpy
+from raman_solver.core_torch import TorchBatchSolver, torch
+from raman_solver.models import IntegrationStats
+from raman_solver.noise import solve_bidirectional_ase_numpy, solve_double_rayleigh_numpy
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RamanSolverTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.config = SolverConfig.from_file(ROOT / "configs" / "default.toml")
+        with (ROOT / "tests" / "data" / "matlab_reference_case.json").open(encoding="utf-8") as stream:
+            cls.reference = json.load(stream)
+        cls.wavelength = np.asarray(cls.reference["wavelength_nm"], dtype=np.float64)
+        cls.power = np.asarray(cls.reference["power_w"], dtype=np.float64)
+        cls.matlab_gain = np.asarray(cls.reference["gain_db"], dtype=np.float64)
+        cls.matlab_launch = np.asarray(cls.reference["launch_power_w"], dtype=np.float64)
+
+    def test_numpy_matches_current_matlab_reference(self) -> None:
+        result = RamanSolver(self.config).solve_backward(self.wavelength, self.power)
+        self.assertTrue(result.converged)
+        self.assertLess(np.max(np.abs(result.pump_launch_power_w - self.matlab_launch)), 1.0e-14)
+        self.assertLess(np.max(np.abs(result.gain_db - self.matlab_gain)), 1.0e-10)
+        self.assertLess(abs(result.shooting_error - self.reference["shooting_error"]), 1.0e-12)
+        self.assertIsNone(result.noise)
+
+    def test_packaged_defaults_are_self_contained(self) -> None:
+        data_dir = ROOT / "raman_solver" / "data"
+        packaged = SolverConfig.from_file(data_dir / "default.toml")
+        self.assertEqual(packaged.signal, self.config.signal)
+        self.assertEqual(packaged.fiber, self.config.fiber)
+        self.assertEqual(packaged.noise, self.config.noise)
+        self.assertEqual(packaged.integrator, self.config.integrator)
+        self.assertEqual(packaged.shooting, self.config.shooting)
+        self.assertEqual(packaged.runtime, self.config.runtime)
+        self.assertTrue(Path(packaged.profiles.attenuation_file).is_file())
+        self.assertTrue(Path(packaged.profiles.raman_gain_file).is_file())
+        with (data_dir / "matlab_reference_case.json").open(encoding="utf-8") as stream:
+            self.assertEqual(json.load(stream), self.reference)
+
+    def test_bundled_profile_integrity_and_vpi_attribution(self) -> None:
+        data_dir = ROOT / "raman_solver" / "data"
+        expected = {
+            "Attenuation1.dat": "9d29e9eff2789df3077d9a7af4c80d3d88aa540c9f5b076dac5d8acce2b35845",
+            "RamanGain(1500).dat": "8175d8a200ba4e429587fc9fe0e0f24e9fb121edae5acbae4c7bf2ffc7be2591",
+        }
+        for name, checksum in expected.items():
+            self.assertEqual(hashlib.sha256((data_dir / name).read_bytes()).hexdigest(), checksum)
+        provenance = (data_dir / "README.md").read_text(encoding="utf-8")
+        self.assertIn("VPI parameter file", provenance)
+        self.assertIn("not claimed to be independent measurements", provenance)
+
+    def test_optional_noise_does_not_change_gain_or_shooting(self) -> None:
+        solver = RamanSolver(self.config)
+        baseline = solver.solve_backward(self.wavelength, self.power)
+        result = solver.solve_backward(
+            self.wavelength,
+            self.power,
+            calculations=["gain", "ase", "drs", "nf"],
+        )
+        self.assertTrue(np.array_equal(result.gain_db, baseline.gain_db))
+        self.assertTrue(
+            np.array_equal(result.pump_launch_power_w, baseline.pump_launch_power_w)
+        )
+        self.assertEqual(result.shooting_error, baseline.shooting_error)
+        self.assertIsNotNone(result.noise)
+        noise = result.noise
+        self.assertTrue(np.isfinite(noise.ase_forward_psd_w_per_hz).all())
+        self.assertTrue(np.isfinite(noise.double_rayleigh_forward_power_w).all())
+        self.assertTrue(np.isfinite(noise.noise_figure_db).all())
+        self.assertTrue((noise.ase_forward_psd_w_per_hz >= 0.0).all())
+        self.assertTrue((noise.double_rayleigh_forward_power_w >= 0.0).all())
+        self.assertLess(noise.metadata["profile_endpoint_max_relative_error"], 2.0e-5)
+
+    def test_nf_dependency_can_hide_unrequested_ase_outputs(self) -> None:
+        result = RamanSolver(self.config).solve_backward(
+            self.wavelength,
+            self.power,
+            calculations=["gain", "nf"],
+        )
+        self.assertIsNotNone(result.noise.noise_figure_db)
+        self.assertIsNone(result.noise.ase_forward_power_w)
+        self.assertTrue(result.noise.metadata["ase_dependency_computed_for_nf"])
+
+    def test_direct_ase_boundary_solution_has_no_iteration(self) -> None:
+        steps = 80
+        signals = 3
+        source = np.full((steps, signals), 2.5e-20)
+        local_gain = np.zeros_like(source)
+        forward, backward = solve_bidirectional_ase_numpy(
+            local_gain,
+            source,
+            1000.0,
+            0.0,
+        )
+        expected = source[0] * steps * 1000.0
+        np.testing.assert_allclose(forward, expected, rtol=1.0e-13, atol=0.0)
+        np.testing.assert_allclose(backward, expected, rtol=1.0e-13, atol=0.0)
+
+    def test_double_rayleigh_has_quadratic_scattering_limit(self) -> None:
+        steps = 80
+        dz = 1000.0
+        length = steps * dz
+        signal_power = np.full((steps, 2), 1.0e-4)
+        local_gain = np.zeros_like(signal_power)
+        kappa = 7.0e-8
+        single, double = solve_double_rayleigh_numpy(
+            local_gain, signal_power, dz, kappa
+        )
+        np.testing.assert_allclose(single, kappa * signal_power[0] * length, rtol=1.0e-13)
+        np.testing.assert_allclose(
+            double,
+            0.5 * kappa**2 * signal_power[0] * length**2,
+            rtol=1.0e-13,
+        )
+
+    def test_single_channel_zero_source_limit(self) -> None:
+        config = replace(
+            self.config,
+            signal=SignalConfig(
+                wavelength_start_nm=1550.0,
+                wavelength_stop_nm=1550.0,
+                count=1,
+                input_power_w=1.0e-4,
+            ),
+            fiber=FiberConfig(
+                length_m=self.config.fiber.length_m,
+                keff=self.config.fiber.keff,
+                gamma=0.0,
+                aeff_m2=self.config.fiber.aeff_m2,
+            ),
+        )
+        result = RamanSolver(config).solve(calculations=["gain", "ase", "drs", "nf"])
+        self.assertEqual(result.noise.ase_forward_psd_w_per_hz[0], 0.0)
+        self.assertEqual(result.noise.double_rayleigh_forward_power_w[0], 0.0)
+        self.assertAlmostEqual(result.noise.effective_noise_figure_db[0], 0.0, places=13)
+
+    def test_bandwidth_changes_power_not_psd_or_nf(self) -> None:
+        narrow = self.config.with_noise(
+            calculate_ase=True,
+            calculate_nf=True,
+            reference_bandwidth_nm=0.1,
+            reference_bandwidth_hz=0.0,
+        )
+        wide = narrow.with_noise(reference_bandwidth_nm=0.2)
+        narrow_result = RamanSolver(narrow).solve_backward(self.wavelength, self.power)
+        wide_result = RamanSolver(wide).solve_backward(self.wavelength, self.power)
+        np.testing.assert_array_equal(
+            narrow_result.noise.ase_forward_psd_w_per_hz,
+            wide_result.noise.ase_forward_psd_w_per_hz,
+        )
+        np.testing.assert_array_equal(
+            narrow_result.noise.noise_figure_db,
+            wide_result.noise.noise_figure_db,
+        )
+        np.testing.assert_allclose(
+            narrow_result.noise.ase_forward_power_w
+            / narrow_result.noise.reference_bandwidth_hz,
+            wide_result.noise.ase_forward_power_w
+            / wide_result.noise.reference_bandwidth_hz,
+            rtol=5.0e-16,
+            atol=0.0,
+        )
+
+    def test_serial_batch_api(self) -> None:
+        solver = RamanSolver(self.config)
+        result = solver.solve_batch(
+            self.wavelength[None, :],
+            self.power[None, :],
+            backend="numpy",
+            workers=1,
+        )
+        self.assertEqual(result.gain_db.shape, (1, 87))
+        self.assertTrue(result.converged[0])
+        self.assertLess(np.max(np.abs(result.gain_db[0] - self.matlab_gain)), 1.0e-10)
+
+    def test_serial_batch_optional_noise_columns(self) -> None:
+        solver = RamanSolver(self.config)
+        result = solver.solve_batch(
+            self.wavelength[None, :],
+            self.power[None, :],
+            backend="numpy",
+            workers=1,
+            calculations=["gain", "ase", "drs", "nf"],
+        )
+        self.assertEqual(result.noise_figure_db.shape, (1, 87))
+        self.assertEqual(result.ase_forward_power_w.shape, (1, 87))
+        self.assertEqual(result.double_rayleigh_forward_power_w.shape, (1, 87))
+        frame = result.to_frame()
+        self.assertIn("nf1", frame.columns)
+        self.assertIn("ase_power1", frame.columns)
+        self.assertIn("drs_power1", frame.columns)
+
+    @unittest.skipIf(torch is None, "PyTorch is not installed")
+    def test_torch_float64_matches_current_matlab_reference(self) -> None:
+        config = self.config.with_runtime(backend="torch", device="cpu", dtype="float64")
+        result = TorchBatchSolver(config).solve_backward_batch(
+            self.wavelength[None, :], self.power[None, :]
+        )
+        self.assertTrue(result.converged[0])
+        self.assertLess(np.max(np.abs(result.pump_launch_power_w[0] - self.matlab_launch)), 1.0e-13)
+        self.assertLess(np.max(np.abs(result.gain_db[0] - self.matlab_gain)), 1.0e-10)
+
+    @unittest.skipIf(torch is None, "PyTorch is not installed")
+    def test_torch_noise_matches_numpy(self) -> None:
+        config = self.config.with_noise(
+            calculate_ase=True,
+            calculate_drs=True,
+            calculate_nf=True,
+        )
+        numpy_result = RamanSolver(config).solve_backward(self.wavelength, self.power)
+        torch_config = config.with_runtime(backend="torch", device="cpu", dtype="float64")
+        torch_result = TorchBatchSolver(torch_config).solve_backward_batch(
+            self.wavelength[None, :], self.power[None, :]
+        )
+        np.testing.assert_allclose(
+            torch_result.ase_forward_psd_w_per_hz[0],
+            numpy_result.noise.ase_forward_psd_w_per_hz,
+            rtol=5.0e-12,
+            atol=0.0,
+        )
+        np.testing.assert_allclose(
+            torch_result.double_rayleigh_forward_power_w[0],
+            numpy_result.noise.double_rayleigh_forward_power_w,
+            rtol=5.0e-12,
+            atol=0.0,
+        )
+        np.testing.assert_allclose(
+            torch_result.noise_figure_db[0],
+            numpy_result.noise.noise_figure_db,
+            rtol=0.0,
+            atol=2.0e-11,
+        )
+
+    @unittest.skipIf(torch is None, "PyTorch is not installed")
+    def test_torch_failure_does_not_integrate_or_publish_a_spectrum(self) -> None:
+        shooting = replace(self.config.shooting, max_function_evaluations=1)
+        config = replace(
+            self.config.with_runtime(backend="torch", device="cpu", dtype="float64"),
+            shooting=shooting,
+        )
+        result = TorchBatchSolver(config).solve_backward_batch(
+            self.wavelength[None, :], self.power[None, :]
+        )
+        self.assertFalse(result.converged[0])
+        self.assertTrue(np.isnan(result.gain_db[0]).all())
+        self.assertEqual(result.function_evaluations[0], 0)
+
+    def test_float32_is_explicitly_opt_in(self) -> None:
+        self.assertEqual(self.config.runtime.dtype, "float64")
+        fast = self.config.with_runtime(dtype="float32")
+        self.assertEqual(fast.runtime.dtype, "float32")
+
+    def test_robust_fallback_converges_after_legacy_budget(self) -> None:
+        shooting = replace(
+            self.config.shooting,
+            max_function_evaluations=128,
+            legacy_evaluation_fraction=0.01,
+            robust_restarts=2,
+            continuation_steps=2,
+        )
+
+        def endpoint(launch: np.ndarray):
+            return launch**2, IntegrationStats(accepted_steps=1, rate_evaluations=1)
+
+        result = shoot_backward_numpy(
+            target_backward_power_w=np.array([0.25, 0.36]),
+            pump_max_w=np.ones(2),
+            initial_scale=np.array([0.8, 0.8]),
+            evaluate_backward_endpoint=endpoint,
+            config=shooting,
+            # This test exercises the evaluation-budget handoff, not timing.
+            # Leave room for a cold SciPy import on a loaded Windows runner.
+            deadline=time.perf_counter() + 10.0,
+        )
+        self.assertTrue(result.converged)
+        self.assertTrue(result.fallback_used)
+        self.assertEqual(result.method, "bounded_least_squares")
+        self.assertLess(result.error, shooting.tolerance)
+        self.assertLessEqual(result.function_evaluations, shooting.max_function_evaluations)
+
+    def test_past_deadline_stops_without_endpoint_work(self) -> None:
+        calls = 0
+
+        def endpoint(launch: np.ndarray):
+            nonlocal calls
+            calls += 1
+            return launch, IntegrationStats()
+
+        result = shoot_backward_numpy(
+            target_backward_power_w=np.array([0.5]),
+            pump_max_w=np.array([1.0]),
+            initial_scale=np.array([0.5]),
+            evaluate_backward_endpoint=endpoint,
+            config=self.config.shooting,
+            deadline=time.perf_counter() - 1.0,
+        )
+        self.assertFalse(result.converged)
+        self.assertTrue(result.timed_out)
+        self.assertEqual(result.termination_reason, "sample_timeout")
+        self.assertEqual(calls, 0)
+
+    def test_zero_power_backward_pump_is_safely_removed(self) -> None:
+        power = self.power.copy()
+        power[-1] = 0.0
+        result = RamanSolver(self.config).solve_backward(self.wavelength, power)
+        self.assertTrue(result.converged)
+        self.assertEqual(result.pump_launch_power_w[-1], 0.0)
+        self.assertTrue(np.isfinite(result.gain_db).all())
+
+    def test_failed_spectrum_serializes_as_strict_json_null(self) -> None:
+        shooting = replace(self.config.shooting, max_function_evaluations=1)
+        config = replace(self.config, shooting=shooting)
+        result = RamanSolver(config).solve_backward(self.wavelength, self.power)
+        self.assertFalse(result.converged)
+        payload = result.to_dict(json_safe=True)
+        json.dumps(payload, allow_nan=False)
+        self.assertTrue(all(value is None for value in payload["gain_db"]))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

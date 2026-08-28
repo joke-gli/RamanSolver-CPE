@@ -1,0 +1,5 @@
+# Convenience installation for the GUI, extended I/O, and REST API.
+.[gui,api]
+
+# Install the PyTorch build that matches the target CPU/CUDA runtime separately.
+# PyTorch is intentionally excluded here to avoid replacing a hardware-specific build.

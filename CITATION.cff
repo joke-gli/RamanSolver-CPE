@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use RamanSolver-CPE in research, please cite this software."
+title: "RamanSolver-CPE"
+type: software
+authors:
+  - family-names: "joke-gli"
+version: 0.3.0
+date-released: 2026-08-28
+url: "https://github.com/joke-gli/RamanSolver-CPE"
+repository-code: "https://github.com/joke-gli/RamanSolver-CPE"
+license: MIT
+keywords:
+  - Raman amplifier
+  - fiber optics
+  - amplified spontaneous emission
+  - double Rayleigh scattering
